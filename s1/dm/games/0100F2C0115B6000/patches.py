@@ -236,8 +236,8 @@ def frame_step_100(ctx):
     for site, orig in ((0x1cd8e28, '14eaff97'), (0x1cdcd8c, '3bdaff97')):
         fs_site(site, orig); fs_put(site, [B(site, getter) | 0x80000000], 'Ultrahand pitch speed scaled by the frame step')
 
-FRAME_STEP = {'277178b7dba1b6d4949a84778d4abc58': frame_step,
-              '082ce09b06e33a123cb1e2770f5f9147': frame_step_100}   # PEANUTS: 1.0.0
+# 1.4.3's frame step is patches.tsv's step_* rows: a build in both files stops the rewrite (patch_nso.py load_patches)
+FRAME_STEP = {'082ce09b06e33a123cb1e2770f5f9147': frame_step_100}   # PEANUTS: 1.0.0
 
 # How general each patch is and could be (dm/tools/docs_patches.py "Binding", listed in docs/agents/game-patches.md): what, its binding now, the loosest it could have (goal),
 # purpose, why; blocked or kept: why the gap stays open (cannot close yet, or left open on purpose); checked: what was checked on game files (else a judgement)

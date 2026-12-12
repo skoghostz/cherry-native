@@ -1110,6 +1110,17 @@ public final class PackService extends Service {
             int n = dev.peanuts.build.CheckDue.copyMarker(new File(j.shaderCache(), lv), new File(pack, "shaders/" + lv));
             if (n > 0) stepLog(j, "pack: the shaders' unchecked marker (" + n + " library id" + (n == 1 ? "" : "s") + ") is in the build beside them until their full check passes");
         }
+        if (s.equals("pack") && !checking && j.codeOnly() && !j.adopted().isEmpty()) {
+            // A code update keeps the older library its pack plays on (Ondevice.checked), but the pack step takes a current one only and a replacement is made in a folder of
+            // its own (Job.isolateRepair): the new pack had no shaders, and a Switch 1 game with NVN shaders, which the layer does not cover, drew nothing
+            try {
+                String kept = ShaderLibs.carry(new File(j.adopted()), pack, j.titleId(), Chains.VK(j.titleId()), Chains.ABI(j.titleId()), Chains.ABI_COMPAT(j.titleId()));
+                if (kept != null) stepLog(j, "pack: the shaders of the build before it (" + kept + ") are kept in this one");
+            } catch (IOException e) {
+                stepLog(j, "pack: the shaders of the build before it could not be kept: " + e.getMessage());
+                if (Chains.s1(j.titleId())) return "the shaders of the build before it could not be copied: " + e.getMessage();
+            }
+        }
         if (s.equals("split")) {
             Outputs.finish(split);   // every output synced, then the marker: a reboot after the step is recorded done cannot leave cut tables accepted in split/
             // the scan results go only once job.json records the split done (work()): a kill before that resumes from them instead of scanning everything again

@@ -78,6 +78,14 @@ final class FrameRateCaps {
     /** The frames a second a stored frame limit holds the host's limiter to on a display (DM_FPS_LIMIT, Native.fpsLimitSet): 60 for the stored 0 */
     static int limitRate(int stored, int displayHz) { int v = onScreen(stored, displayHz); return v > 0 ? v : 60; }
 
+    /**
+     * The frame limit a Switch 1 game starts with: pace (Prefs.paceCap, 60 at most), but a saved 90 or 120 as it is, as a pick while the game runs applies it. Not for a game
+     * whose clock FPSLocker rows patch: its vsync stays at 60 Hz here (GameActivity, 307), so it keeps its start at 60
+     */
+    static int startLimit(Profile p, int saved, int pace) {
+        return p != null && p.s1 && saved > 60 && p.fpsLocker.isEmpty() && p.fpsLockerPlan.isEmpty() ? normalize(saved, paceMax(p)) : pace;
+    }
+
     /** The fps_target list in menu order (Game settings, the in-game panel, the stats page): 0 is Game owned there */
     static int[] targetMenu() { return new int[] {0, 120, 90, 60, 45, 40, 30, 20, 15}; }
     /** The host's rates mask (nxhost_fps_cap_status, hle_fpslock.c dm_fps_lock_rates): bit 0 15, 1 20, 2 30, 3 40, 4 45, 5 60 */

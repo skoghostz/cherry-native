@@ -940,7 +940,8 @@ final class Ondevice {
                 }
                 f.r = DumpCheck.check(dump, f.existing == null, any);
                 if (f.r.ok() && (packOverride == null || card)) {
-                    f.packDir = card ? packOverride : Folders.packFor(a, f.r.dump, f.r.titleId);
+                    File shown = again && !card ? cardPack(a, f.r.dump, f.r.titleId) : null;   // Prepare again redoes the pack the card plays, not an older one the search finds first
+                    f.packDir = card ? packOverride : shown != null ? shown : Folders.packFor(a, f.r.dump, f.r.titleId);
                     try {
                         Pack p = f.packDir == null ? null : Pack.read(f.packDir);
                         if (p != null && !p.simulated && p.titleId.equals(f.r.titleId)) {
@@ -954,6 +955,15 @@ final class Ondevice {
                 }
                 h.post(() -> checked(f, start, packOverride, again, card));
             }, "nxpack-check").start();
+        }
+
+        /** The pack folder Home's card of this dump plays, null when the list has none or it is no pack of this title. Reads files: off the main thread */
+        private static File cardPack(Context c, File dump, String titleId) {
+            for (Game g : Game.load(c)) if (titleId.equals(g.titleId) && GameList.samePath(g.gameDir, dump.getPath())) {
+                File d = new File(g.packDir);
+                try { if (titleId.equals(Pack.read(d).titleId)) return d; } catch (IOException | RuntimeException e) { /* gone or unreadable: the search */ }
+            }
+            return null;
         }
 
         void checked(Found f, boolean start, File packOverride, boolean again, boolean card) {

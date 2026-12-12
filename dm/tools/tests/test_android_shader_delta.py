@@ -386,6 +386,26 @@ class Launcher(unittest.TestCase):
         self.assertEqual(self.java('legacy', pack, GAME, '444444444444'), 'none', 'never the current version')
         self.assertEqual(self.java('legacy', pack, '0100000000001000', cur), 'none', 'never another game\'s')
 
+    def test_carry(self):
+        """A code update's new pack takes the library its predecessor plays on: one library, whole, under its own name, and nothing is left when it cannot be copied"""
+        old, new, abi, cur = self.tmp / 'carry_old', self.tmp / 'carry_new', delta.abi_digest(), '222222222222'; sh = [('00000000000000aa', [spirv(20, 1)], b'')]
+        new.mkdir()
+        self.assertEqual(self.java('carry', old, new, GAME, cur, abi), 'null', 'the old pack has no library')
+        self.assertEqual(list(new.iterdir()), [])
+        write_lib(old / 'shaders/v-333333333333/dmsh_vk.lib', '333333333333', abi='0123456789ab', shaders=sh)
+        self.assertEqual(self.java('carry', old, new, GAME, cur, abi), 'null', 'an ABI the host does not play')
+        lib = old / 'shaders/v-111111111111/dmsh_vk.lib'
+        write_lib(lib, '111111111111', abi=abi, shaders=sh); (lib.parent / 'inputs.tsv').write_text('inputs\t5dd843bed8d1\n')
+        self.assertEqual(self.java('carry', old, new, '0100000000001000', cur, abi), 'null', 'another game\'s')
+        self.assertEqual(self.java('carry', old, old, GAME, cur, abi), 'null', 'onto itself')
+        self.assertEqual(self.java('carry', old, new, GAME, cur, abi), 'v-111111111111')
+        self.assertEqual([p.name for p in (new / 'shaders').iterdir()], ['v-111111111111'], 'no temporary folder stays')
+        for n in ('dmsh_vk.lib', 'inputs.tsv'): self.assertEqual((new / 'shaders/v-111111111111' / n).read_bytes(), (lib.parent / n).read_bytes())
+        self.assertEqual(self.java('playable', new, GAME, cur, abi), 'v-111111111111', 'the host plays it')
+        self.assertEqual(self.java('carry', old, new, GAME, cur, abi), 'null', 'there already')
+        full = self.tmp / 'carry_full'; full.mkdir(); (full / 'shaders').write_text('')   # no folder can be made: the copy fails
+        self.assertEqual(self.java('carry', old, full, GAME, cur, abi), 'failed')
+
     def test_sample_candidate(self):
         """A sampled keep may take over an older library exactly when the update would be optional (same ABI and inputs, the layer covers the game) and no sample for this version
         concluded about that library yet; DM_SHADER_SAMPLE=0 turns it off; the result file's verdict is read back"""

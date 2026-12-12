@@ -581,6 +581,7 @@ if (nxPackEngine == 'native') {
             s1Games.each { include "dm/games/$it/**" }
             exclude 'dm/games/*/README.md', 'dm/games/*/vk_prewarm.bin', 'dm/games/*/vk_programs.bin', 'dm/games/*/mod_ports/**'
             include 'dm/games/*/patches.py', 'dm/games/*/patches.tsv'   // Wave 3: Peanuts 0.2.0's cuts as profile rows (patches.tsv)
+            include 'dm/tools/sdk_patches.tsv'   // Peanuts 0.2.0: the SDK modules' patch rows, read by sdk_patches.py: without it every Switch 1 rewrite stops at its start
             include 'peanuts-docs/reference/env_switches.tsv', 'peanuts-docs/reference/env_gates_retired.tsv'   // Wave 3: game.py baseline epochs (dm/tools/env_switches.py window)
             include 'dm/gfx/tools/*.py', 'dm/gfx/tools/*.lock', 'dm/gfx/tools/*.metal', 'dm/gfx/tools/*.tsv', 'dm/gfx/tools/dmsh_xlate/Program.cs', 'dm/gfx/tools/dmsh_xlate/*.csproj'
             include 'dm/ios/tools/ios_metal.py', 'dm/third_party/ryujinx/src/**/*.cs', 'dm/third_party/ryujinx/src/**/*.csproj'

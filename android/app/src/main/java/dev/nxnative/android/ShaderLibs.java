@@ -258,6 +258,30 @@ final class ShaderLibs {
         return best;
     }
 
+    /**
+     * The library the host plays from (another pack of the same game) copied into to, when to has none the host plays. Copied under a temporary name first: a copy cut short
+     * is never taken for a library, and one that fails leaves nothing. → its folder's name, null when nothing was to copy
+     */
+    static String carry(File from, File to, String titleId, String current, String abi, String compat) throws java.io.IOException {
+        if (from.getCanonicalFile().equals(to.getCanonicalFile()) || hostLibrary(to, titleId, current, abi, compat) != null) return null;
+        File lib = hostLibrary(from, titleId, current, abi, compat);
+        if (lib == null) return null;
+        String[] names = {"inputs.tsv", "dmsh_vk.lib"};   // the library last: without it the folder is none
+        File src = lib.getParentFile(), dst = new File(to, "shaders/" + src.getName()), tmp = new File(to, "shaders/.carry-" + src.getName());
+        java.nio.file.Files.createDirectories(tmp.toPath());
+        java.nio.file.Files.createDirectories(dst.toPath());
+        try {
+            for (String n : names) if (new File(src, n).isFile())
+                java.nio.file.Files.copy(new File(src, n).toPath(), new File(tmp, n).toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            for (String n : names) if (new File(tmp, n).isFile())
+                java.nio.file.Files.move(new File(tmp, n).toPath(), new File(dst, n).toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        } finally {
+            for (String n : names) new File(tmp, n).delete();
+            tmp.delete();
+        }
+        return src.getName();
+    }
+
     /** The warning for a game played on such a library */
     static final String LEGACY_WARNING = "This game's shaders were made before versioned shader updates, so this app version cannot update them in part. "
             + "You can keep playing on them, but updating the shaders once more is suggested (the game page \u203a Storage \u203a Prepare again): after that, shader fixes arrive as small incremental updates.";

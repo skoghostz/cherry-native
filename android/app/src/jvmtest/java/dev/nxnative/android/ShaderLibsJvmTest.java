@@ -41,6 +41,11 @@ public final class ShaderLibsJvmTest {
                 System.out.println("playable " + (f == null ? "none" : f.getParentFile().getName()));
                 break;
             }
+            case "carry": {   // carry <from pack> <to pack> <title ID> <current> <abi> [compat] → the library folder copied (ShaderLibs.carry)
+                try { System.out.println("carry " + ShaderLibs.carry(new File(a[1]), new File(a[2]), a[3], a[4], a[5], a.length > 6 ? a[6] : null)); }
+                catch (java.io.IOException e) { System.out.println("carry failed"); }
+                break;
+            }
             case "optional": {
                 File f = ShaderLibs.optionalUpdate(new File(a[1]), a[2], a[3], a[4], a[5], a.length > 6 ? a[6] : null);
                 System.out.println("optional " + (f == null ? "none" : f.getParentFile().getName()));
