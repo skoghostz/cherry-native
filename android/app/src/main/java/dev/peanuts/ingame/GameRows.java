@@ -127,7 +127,7 @@ public final class GameRows extends LinearLayout {
         r.addView(ic, new LayoutParams(is, is));
         TextView t = text(c, 15, Look.TEXT, false);
         t.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        t.setText(it.title());
+        t.setText(dev.nxnative.android.Tx.display(it.title()));
         t.setSingleLine(true);
         t.setEllipsize(TextUtils.TruncateAt.END);
         t.setPadding(Look.dp(c, 10), 0, Look.dp(c, 8), 0);
@@ -147,7 +147,7 @@ public final class GameRows extends LinearLayout {
         }
         r.setFocusable(true);
         r.setClickable(true);
-        r.setContentDescription(it.title());
+        r.setContentDescription(dev.nxnative.android.Tx.display(it.title()));
         r.setOnClickListener(v -> press.run());
         return r;
     }
@@ -167,8 +167,8 @@ public final class GameRows extends LinearLayout {
         ask.addView(w);
         LinearLayout b = new LinearLayout(c);
         b.setOrientation(HORIZONTAL);
-        TextView keep = button(c, "Keep playing", v -> { bottom.removeAllViews(); bottom.addView(stopRow); stopRow.requestFocus(); });
-        TextView now = button(c, "Stop", v -> stop.run());
+        TextView keep = button(c, dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.sidebar_keep_playing), v -> { bottom.removeAllViews(); bottom.addView(stopRow); stopRow.requestFocus(); });
+        TextView now = button(c, dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.sidebar_stop), v -> stop.run());
         now.setTextColor(Look.BAD);
         LayoutParams sl = new LayoutParams(0, rowPx, 1);
         sl.leftMargin = Look.dp(c, 8);
@@ -195,8 +195,8 @@ public final class GameRows extends LinearLayout {
     private String played() {
         if (startedAt <= 0) return "";
         long min = (android.os.SystemClock.elapsedRealtime() - startedAt) / 60000;
-        if (min < 1) return "Just started";
-        if (min < 60) return "Playing for " + min + " min";
-        return "Playing for " + (min / 60) + " h" + (min % 60 > 0 ? " " + (min % 60) + " min" : "");
+        if (min < 1) return dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.sidebar_started);
+        if (min < 60) return dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamemenu_playing) + min + dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamemenu_mins);
+        return dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamemenu_playing) + (min / 60) + dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamemenu_hours) + (min % 60 > 0 ? " " + (min % 60) + dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamemenu_mins) : "");
     }
 }

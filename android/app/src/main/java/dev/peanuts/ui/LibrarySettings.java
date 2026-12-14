@@ -31,7 +31,6 @@ import dev.nxnative.android.R;
  * sheet's Add keys….
  */
 public final class LibrarySettings {
-    static final String KEYS_FIRMWARE_GUIDANCE = "Firmware and keys should be the same version.";
     /** 61, 62 and 68 are the folder pickers of FolderKinds (games, updates and DLC, builds); 63 was the DLC folder's, a kind of its own before issue #546 */
     static final int REQ_KEYS = 60, REQ_FIRMWARE = 64, REQ_SHEET_UPDATE = 65, REQ_SHEET_DLC = 66, REQ_FIRMWARE_ZIP = 67;
     /** dev.peanuts.settings.ModsSection's "Install mod…" (ACTION_OPEN_DOCUMENT_TREE / ACTION_OPEN_DOCUMENT), public: the section lives in another
@@ -57,7 +56,7 @@ public final class LibrarySettings {
         card.addView(keysRow.view);
         fontsRow = new PUi.Setting(a, "🔤", dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui_firmware), Haptics.on(Haptics.Word.TICK, v -> pickFirmwareSource(a))).chevron(a);
         card.addView(fontsRow.view);
-        PUi.add(card, PUi.body(a, KEYS_FIRMWARE_GUIDANCE), 12);
+        PUi.add(card, PUi.body(a, dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.screenshot_matching_firmware)), 12);
         rescanRow = new PUi.Setting(a, "🔄", dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.pn_rescan), Haptics.on(Haptics.Word.CLICK, v -> { rescanAsked = true; Library.rescan(a); scanned(); })).value(rescanValue(a)).chevron(a);
         card.addView(rescanRow.view);
         // Builds (SettingsSections): when a new build of the queue may start (BuildService.waitFor); the game that builds goes on either way
@@ -65,7 +64,7 @@ public final class LibrarySettings {
                 .toggle(a, PeanutsPrefs.buildOnlyCharging(a), (b, on) -> { Feel.toggled(b, on); PeanutsPrefs.buildOnlyCharging(a, on); dev.peanuts.build.BuildPipeline.lookAgain(a); });
         charge.view.setOnClickListener(v -> charge.toggle.toggle());
         card.addView(charge.view);
-        PUi.Setting night = new PUi.Setting(a, "🌙", dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui_overnight), null).value(dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui_builds_start_from) + dev.peanuts.build.BuildQueue.nightHours())
+        PUi.Setting night = new PUi.Setting(a, "🌙", dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui_overnight), null).value(dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui_builds_start_from) + dev.nxnative.android.Tx.clockRange(dev.peanuts.build.BuildQueue.nightHours()))
                 .toggle(a, PeanutsPrefs.buildOvernight(a), (b, on) -> { Feel.toggled(b, on); PeanutsPrefs.buildOvernight(a, on); dev.peanuts.build.BuildPipeline.lookAgain(a); if (on) askAlarms(a); });
         night.view.setOnClickListener(v -> night.toggle.toggle());
         card.addView(night.view);
@@ -255,7 +254,7 @@ public final class LibrarySettings {
 
     /** One of Smooth Experience's parts in its block: no tile, a little smaller than a row of its own; its switch (the row turns it, one focus stop) and its line */
     private static void smoothPart(Activity a, LinearLayout box, PUi.Setting r, String key) {
-        r.value(dev.peanuts.smooth.SmoothItems.of(key).line).toggle(a, PeanutsPrefs.smoothItem(a, key), (b, on) -> { Feel.toggled(b, on); PeanutsPrefs.smoothItem(a, key, on); refreshRows(); });
+        r.value(dev.nxnative.android.Tx.display(dev.peanuts.smooth.SmoothItems.of(key).line)).toggle(a, PeanutsPrefs.smoothItem(a, key), (b, on) -> { Feel.toggled(b, on); PeanutsPrefs.smoothItem(a, key, on); refreshRows(); });
         r.view.setOnClickListener(v -> r.toggle.toggle());
         r.view.getChildAt(0).setVisibility(android.view.View.GONE);   // the tile: the switch above has the icon
         r.view.setMinimumHeight(PUi.dp(a, 52));
@@ -266,9 +265,9 @@ public final class LibrarySettings {
 
     private static CharSequence companionsValue(Activity a) {
         String base = dev.peanuts.Companion.hasSecondDisplay(a)
-                ? "Pages made for one game that show on the second screen while you play, like its map or items. Install, update or remove them."
-                : "Pages made for one game that show beside it or from the in-game menu while you play, like its map or items. Install, update or remove them.";
-        return PeanutsPrefs.developerReadout(a) ? PUi.joined(base, "developer readout on (long press to turn off)") : base;
+                ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.screenshot_companion_secondary)
+                : dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.screenshot_companion_single);
+        return PeanutsPrefs.developerReadout(a) ? PUi.joined(base, dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_librarysettings_readout)) : base;
     }
 
     static void refreshRows() {
@@ -277,54 +276,54 @@ public final class LibrarySettings {
         keysRow.value(keysValue(a));
         fontsRow.value(fontsValue(a, dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui296_used_by_games_and_companions_missing_characters)));
         if (directNspRow != null) directNspRow.value(PeanutsPrefs.directNsp(a)
-                ? "On: no .nup copy for NSP and XCI"
-                : "Off: imports into a .nup copy");
+                ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.screenshot_nsp_direct_on)
+                : dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.screenshot_nsp_direct_off));
         if (companionsRow != null) companionsRow.value(companionsValue(a));
-        if (homeViewRow != null) homeViewRow.value(HomeViews.NAMES[HomeViews.of(PeanutsPrefs.homeView(a))]);
-        if (themeRow != null) themeRow.value(Themes.name(Themes.current(a)));
+        if (homeViewRow != null) homeViewRow.value(dev.nxnative.android.Tx.display(HomeViews.NAMES[HomeViews.of(PeanutsPrefs.homeView(a))]));
+        if (themeRow != null) themeRow.value(dev.nxnative.android.Tx.display(Themes.name(Themes.current(a))));
         if (hapticsRow != null) hapticsRow.value(PeanutsPrefs.hapticsOff(a) ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui296_off_tap_to_follow_the_system_s)
-                : "System: follows Android's touch feedback setting. Tap to turn the app's own haptics off.");
+                : dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.screenshot_haptics_system));
         if (motionRow != null) motionRow.value(PeanutsPrefs.motionReduced(a) ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui296_reduced_fades_and_progress_only_tap_to)
-                : "System: follows Android's animation setting. Tap for reduced motion (fades and progress only).");
+                : dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.screenshot_motion_system));
         if (soundsRow != null) soundsRow.value(Sounds.on(a) ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui296_on_soft_sounds_for_each_step_choice)
-                : "Off. Tap for soft sounds on each step, choice and Play, here and in the in-game menus.");
+                : dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.screenshot_sounds_off));
         if (smoothRow != null) {
             boolean on = dev.peanuts.smooth.Smooth.on(a);
-            smoothRow.value(dev.peanuts.smooth.SmoothItems.rowLine(on, dev.peanuts.smooth.Smooth.picked(a)));
+            smoothRow.value(dev.nxnative.android.Tx.smoothLine(on, dev.peanuts.smooth.Smooth.picked(a)));
             if (smoothBox != null) smoothBox.setVisibility(on ? android.view.View.VISIBLE : android.view.View.GONE);   // the page grows under the switch while it is on
         }
         if (mixAudioRow != null) mixAudioRow.value(PeanutsPrefs.mixAudio(a)
-                ? "On: music or a video keeps playing beside the game."
-                : "Off: starting a game pauses music or a video.");
+                ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_librarysettings_mix_on)
+                : dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_librarysettings_mix_off));
         if (devRow != null) devRow.value(dev.peanuts.smooth.DevView.on(a) ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui296_on_messages_for_testers_and_the_in)
-                : "Off: no messages for testers, and the in-game menu in plain words. The log keeps them. Tap to show them.");
+                : dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.screenshot_developer_off));
         if (swapRow != null) swapRow.value(PeanutsPrefs.swapScreens(a)
-                ? "On: games start on the other screen, the companion is on this one. Tap to swap back. Takes effect at the next game start."
-                : "Off: games start on this screen, the companion is on the other one. Tap to swap, for a clip-on top screen. Takes effect at the next game start.");
+                ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_librarysettings_swap_on)
+                : dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_librarysettings_swap_off));
         if (tvRow != null) tvRow.value(PeanutsPrefs.tvPlay(a)
-                ? "Play on the TV: a game starts full screen on a TV or monitor. Tap to follow the system."
-                : "System: a TV or monitor shows what Android sends it. Tap to start games on the TV instead.");
+                ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.screenshot_tv_game)
+                : dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.screenshot_tv_system));
         if (bottomRow != null) bottomRow.value(PeanutsPrefs.bottomScreen(a) ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui296_on_a_second_screen_shows_the_game)
-                : "Off: a second screen shows Android's own launcher while you are here. Tap to turn it on.");
+                : dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_librarysettings_bottom_off));
         if (besideRow != null) besideRow.value(PeanutsPrefs.beside(a)
-                ? "On: with a controller connected, the game shares this screen with its companion. Arrange screens in the in-game menu moves them."
-                : "Off: the game keeps the whole screen; Companion in the in-game menu opens the companion over it.");
+                ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.screenshot_companion_beside_on)
+                : dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.screenshot_companion_beside_off));
         if (tvCompanionRow != null) {   // Play on the TV has the game there, and the companion on this device
             boolean play = PeanutsPrefs.tvPlay(a);
             tvCompanionRow.view.setAlpha(play ? 0.5f : 1f);
             tvCompanionRow.toggle.setEnabled(!play);
             tvCompanionRow.value(play ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui296_play_on_the_tv_is_on_the)
-                    : PeanutsPrefs.tvCompanion(a) ? "On: while you play on this device, a connected TV or monitor shows the companion."
-                    : "Off: the companion stays on this device.");
+                    : PeanutsPrefs.tvCompanion(a) ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.screenshot_companion_tv_on)
+                    : dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.screenshot_companion_tv_off));
         }
         if (gamesRow != null) {
             boolean on = PeanutsPrefs.bottomScreen(a);
             gamesRow.view.setAlpha(on ? 1f : 0.5f);
             gamesRow.value(!on ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui296_needs_bottom_screen_on)
-                    : !PeanutsPrefs.bottomScreenInGames(a) ? "Android's own screen while you play. Tap for the game's live stats there."
+                    : !PeanutsPrefs.bottomScreenInGames(a) ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_librarysettings_system)
                     : PeanutsPrefs.bottomScreenGamesPage(a).equals(PeanutsPrefs.GAMES_STATS)
-                    ? "Stats: frame rate, frame times, GPU, CPU, temperature, battery and the game's RAM while you play. A four-finger tap on the game hides or shows it. Tap for the game's cover instead."
-                    : "The game's cover stays on the second screen while you play. A four-finger tap on the game hides or shows it. Tap to leave it to Android.");
+                    ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_librarysettings_stats)
+                    : dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_librarysettings_cover));
         }
         ScreensCard.refresh();   // Settings › Screens' picture of the device follows these rows
     }
@@ -337,14 +336,14 @@ public final class LibrarySettings {
     /** What Rescan does; while the folders are read, Home's "Looking in 2 folders…"; after a Rescan, the games Home shows (its All) */
     private static String rescanValue(Activity a) {
         Library lib = Library.of(a);
-        if (lib != null && lib.scanningNow()) { int n = PeanutsPrefs.roots(a).size(); return "Looking in " + n + (n == 1 ? " folder…" : " folders…"); }
-        if (!rescanAsked || lib == null) return "Reads the folders again";
+        if (lib != null && lib.scanningNow()) { int n = PeanutsPrefs.roots(a).size(); return dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_librarysettings_scan) + n + (n == 1 ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_librarysettings_folder) : dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_librarysettings_folders)); }
+        if (!rescanAsked || lib == null) return dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui_reads_the_folders_again);
         int n = lib.gamesShown();
-        return "Done: " + n + (n == 1 ? " game" : " games") + " in your library. Tap to read the folders again.";
+        return dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_librarysettings_done) + n + (n == 1 ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_librarysettings_game) : dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_librarysettings_games)) + dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_librarysettings_again);
     }
 
     static CharSequence keysValue(Activity a) {
-        if (!PeanutsPrefs.hasKeys(a)) return "Needed to build a game (Build asks for them). Tap to pick the prod.keys from your own console.";
+        if (!PeanutsPrefs.hasKeys(a)) return dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.screenshot_keys_needed);
         return PUi.joined("prod.keys is in the app (" + PeanutsPrefs.keysFile(a).length() + " bytes)", ImporterPort.get().available() ? null : "the importer is not in this build");
     }
 
@@ -386,7 +385,7 @@ public final class LibrarySettings {
     public static void pickKeys(Activity a) {
         LinearLayout box = new LinearLayout(a);
         box.setOrientation(LinearLayout.VERTICAL);
-        PUi.add(box, PUi.body(a, KEYS_FIRMWARE_GUIDANCE), 0);
+        PUi.add(box, PUi.body(a, dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.screenshot_matching_firmware)), 0);
         PUi.sheet(a, "Firmware and keys", box)
                 .setPositiveButton(dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui_choose_keys), (d, w) -> pickFile(a, REQ_KEYS, dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui296_pick_your_prod_keys)))
                 .setNegativeButton(dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui_cancel), null).show();
@@ -413,7 +412,7 @@ public final class LibrarySettings {
         box.setOrientation(LinearLayout.VERTICAL);
         AlertDialog[] d = new AlertDialog[1];
         PUi.add(box, PUi.body(a, dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui_pick_the_folder_your_firmware_is)), 0);
-        PUi.add(box, PUi.body(a, KEYS_FIRMWARE_GUIDANCE), 12);
+        PUi.add(box, PUi.body(a, dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.screenshot_matching_firmware)), 12);
         PUi.add(box, new PUi.Setting(a, "📁", dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui_folder), v -> { d[0].dismiss(); pickFolder(a, REQ_FIRMWARE, "Pick your firmware folder"); }).chevron(a).view, 12);
         PUi.add(box, new PUi.Setting(a, "🗜️", dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui_zip_file), v -> { d[0].dismiss(); pickFile(a, REQ_FIRMWARE_ZIP, "Pick your firmware zip", "application/zip"); }).chevron(a).view, 0);
         d[0] = PUi.sheet(a, "Firmware", box).setPositiveButton(dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui_cancel), null).show();
@@ -604,7 +603,7 @@ public final class LibrarySettings {
             if (r == 0) PeanutsPrefs.firmwareRead(a, FIRMWARE_READ);   // read whole: what this firmware lacks is not looked for again (addMissingFonts)
             if (deleteAfter != null) deleteAfter.delete();
             UI.post(() -> { fontsState = r == 0 ? null : "Firmware not added: " + err
-                    + "\n" + KEYS_FIRMWARE_GUIDANCE; fontsLanded(a); });
+                    + "\n" + dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.screenshot_matching_firmware); fontsLanded(a); });
         }, "peanuts-fonts").start();
     }
 

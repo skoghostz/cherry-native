@@ -36,7 +36,7 @@ final class CrtFilter {
     /** Whether the look is drawn on the companion's page on the bottom screen too (every game; dev.peanuts.CompanionCrt reads it, live) */
     static boolean bottom(Context c) { return Prefs.of(c).getBoolean("crt_bottom", false); }
     static void bottom(Context c, boolean on) { Prefs.of(c).edit().putBoolean("crt_bottom", on).commit(); }
-    static String label(int m) { return GameSettings.shortName(MODES[clamp(m)]); }
+    static String label(int m) { return GameSettings.shortName(dev.nxnative.android.Tx.display(MODES[clamp(m)])); }
     private static int clamp(int m) { return m >= 0 && m < MODES.length ? m : OFF; }
 
     /** The host's switch for a run (env.txt lines come after it and win) */
@@ -53,7 +53,7 @@ final class CrtFilter {
     /** The in-game panel's rows (Display tab, under its "CRT filter" heading): one choice, applied at once and kept for this game */
     static void rows(Context c, LinearLayout box, String titleId) {
         RadioGroup g = new RadioGroup(c);
-        for (int i = 0; i < MODES.length; i++) { RadioButton b = new RadioButton(c); b.setText(MODES[i]); b.setId(3400 + i); g.addView(b); if (i == mode(c, titleId)) b.setChecked(true); }
+        for (int i = 0; i < MODES.length; i++) { RadioButton b = new RadioButton(c); b.setText(dev.nxnative.android.Tx.display(MODES[i])); b.setId(3400 + i); g.addView(b); if (i == mode(c, titleId)) b.setChecked(true); }
         g.setOnCheckedChangeListener((gr, id) -> mode(c, titleId, id - 3400));
         box.addView(g);
         if (dev.peanuts.CompanionCrt.supported()) {   // the bottom screen's companion page, live (dev.peanuts.CompanionPage follows it)

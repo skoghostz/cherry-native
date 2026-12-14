@@ -66,6 +66,14 @@ public final class SettingsSplitJvmTest {
         Set<String> want = new HashSet<>(); want.add(s1row.res);
         ok(SettingsSections.place(want, s1row.title).row == null, "the S2 panel placed an S1 row: " + s1row.res);
         SettingsSections.use(Console.APP, SettingsSections.ENGLISH);
+        // Menu sounds and the launcher sound pack have different titles after translation.
+        Set<String> menuSounds = java.util.Collections.singleton("ui_sounds");
+        ok(SettingsSections.resources().contains("ui_sounds"), "missing Menu sounds resource");
+        ok(SettingsSections.place(menuSounds, "菜单音效").row != null, "Menu sounds fell into More");
+        ok(SettingsSections.place(menuSounds, "菜单音效").row.res.equals("ui_sounds"), "wrong sound row");
+        SettingsSections.use(Console.S1, SettingsSections.ENGLISH);
+        ok(SettingsSections.place(menuSounds, "菜单音效").row == null, "Menu sounds in the Switch 1 library");
+        SettingsSections.use(Console.APP, SettingsSections.ENGLISH);
         // 298 item 3 (e): the game page's table (GameAreas): a row marked for one console never shows on the other's page, and the Peanuts-only areas never on a Switch 2 title
         String s1 = "01007EF00011E000", s2 = "0400486024DEC000";
         for (String t : GameAreas.S2_ONLY) ok(!GameAreas.S1_ONLY.contains(t), "\"" + t + "\" marked for both consoles");

@@ -213,14 +213,14 @@ public final class PrepareText {
     static String progressLine(long percent, boolean during, long done, long total, String eta, long kept) {
         StringBuilder s = new StringBuilder(String.format(Locale.getDefault(), "%d %%", percent));
         if (total > 0) {
-            if (during) s.append(String.format(Locale.getDefault(), ", %,d shaders left", Math.max(0, total - done)));   // PEANUTS: build text in the player's words (0.1.8)
-            else if (done > 0) s.append(String.format(Locale.getDefault(), ", %,d of %,d shaders", done, total));
-            else s.append(String.format(Locale.getDefault(), ", %,d shaders to make", total));
+            if (during) s.append(String.format(Locale.getDefault(), Words.s("cn_preparetext_left", ", %1$,d shaders left"), Math.max(0, total - done)));   // PEANUTS: build text in the player's words (0.1.8)
+            else if (done > 0) s.append(String.format(Locale.getDefault(), Words.s("cn_preparetext_progress", ", %1$,d of %2$,d shaders"), done, total));
+            else s.append(String.format(Locale.getDefault(), Words.s("cn_preparetext_total", ", %1$,d shaders to make"), total));
         } else if (kept > 0) {
             s.append(Words.s("prepare_shaders_up_to_date_nothing", "  ·  shaders up to date: nothing to translate"));
         }
         if (during && eta != null && !eta.isEmpty()) s.append(", ").append(eta);
-        if (kept > 0 && total > 0) s.append(String.format(Locale.getDefault(), ", %,d kept from before", kept));
+        if (kept > 0 && total > 0) s.append(String.format(Locale.getDefault(), Words.s("cn_preparetext_kept", ", %1$,d kept from before"), kept));
         return s.toString();
     }
 
@@ -239,7 +239,7 @@ public final class PrepareText {
     static String quietText(long seconds) {
         if (seconds < 60) return "";
         long m = seconds / 60;
-        return m < 60 ? Words.s("prepare_still_working_last_update", " · still working, last update ") + m + " min ago"
+        return m < 60 ? Words.s("prepare_still_working_last_update", " · still working, last update ") + m + Words.s("cn_preparetext_ago", " min ago")
                 : String.format(Locale.getDefault(), " · still working, last update %d h %02d min ago", m / 60, m % 60);
     }
 
@@ -259,14 +259,14 @@ public final class PrepareText {
     /** A step's count alone, for after its stage text (withNote): "203 of 1,442 files", "40 % of a large file"; "" while it has none */
     static String countText(boolean files, long done, long total, String part) {
         String c = total > 0 ? String.format(Locale.getDefault(), files ? "%,d of %,d " + (total == 1 ? "file" : "files") : "%,d of %,d", done, total) : "";   // PEANUTS: build text in the player's words (0.1.8)
-        String p = part != null && part.matches("\\d+%") ? part.replace("%", " %") + " of a large file" : "";
+        String p = part != null && part.matches("\\d+%") ? part.replace("%", " %") + Words.s("cn_preparetext_large", " of a large file") : "";
         return c.isEmpty() ? p : p.isEmpty() ? c : c + ", " + p;
     }
 
     static String stepCountText(String step, boolean files, long done, long total, String part) {
         String count = files ? (total > 0 ? String.format(Locale.getDefault(), ": %,d of %,d %s", done, total, total == 1 ? "file" : "files") : "")
                 : total > 1 ? String.format(Locale.getDefault(), ": %,d of %,d", done, total) : total == 1 || done == 0 ? "" : String.format(Locale.getDefault(), ": %,d", done);   // PEANUTS: build text in the player's words (0.1.8)
-        return step + count + (part != null && part.matches("\\d+%") ? (count.isEmpty() ? ": " : ", ") + part.replace("%", " %") + " of a large file" : "");
+        return step + count + (part != null && part.matches("\\d+%") ? (count.isEmpty() ? ": " : ", ") + part.replace("%", " %") + Words.s("cn_preparetext_large", " of a large file") : "");
     }
 
     /**

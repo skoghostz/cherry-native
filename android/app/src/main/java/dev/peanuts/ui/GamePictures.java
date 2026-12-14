@@ -91,17 +91,17 @@ public final class GamePictures {
         LinearLayout card = PUi.add(body, PUi.listCard(a), 6);
         String cf = frontendOf(mark(from(a, id, "cover"))), bf = frontendOf(mark(from(a, id, "banner")));
         PUi.Setting cover = new PUi.Setting(a, "", dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui_cover), Haptics.on(Haptics.Word.TICK, v -> coverChoice(a, id, again)))
-                .value(cf != null ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui_from) + cf : ownCover(a, id) ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.game_cover_own) : dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui296_from_the_game)).chevron(a);
+                .value(cf != null ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_format_picture_source) + cf : ownCover(a, id) ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.game_cover_own) : dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui296_from_the_game)).chevron(a);
         look(cover.view, "picture");
         card.addView(cover.view);
-        String where = ", behind both screens in Game art";
+        String where = dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamepictures_where);
         PUi.Setting banner = new PUi.Setting(a, "", dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui_banner), Haptics.on(Haptics.Word.TICK, v -> bannerChoice(a, id, again)))
-                .value(!banner(a, id).isFile() ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.game_none) : (bf != null ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui_from) + bf : dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.game_cover_own)) + where).chevron(a);
+                .value(!banner(a, id).isFile() ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.game_none) : (bf != null ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_format_picture_source) + bf : dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.game_cover_own)) + where).chevron(a);
         look(banner.view, "screen_landscape");
         card.addView(banner.view);
         PUi.add(body, PUi.small(a, PeanutsPrefs.mediaDirs(a).isEmpty()
-                ? "Pictures from this device. They stay in the app and only change how the game is shown. Settings › Library › Add folder › Frontend pictures takes them from ES-DE or Cocoon."
-                : "Your frontend's pictures come first. A picture you choose here stays until you fetch from the frontend again."), 6);
+                ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamepictures_local)
+                : dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamepictures_frontend)), 6);
     }
 
     /** A row in the game page's measures, with one of the app's icons (as CheatsPage's rows) */
@@ -121,28 +121,28 @@ public final class GamePictures {
         Icons.tile((android.widget.TextView) tile, icon);
     }
 
-    private static final String FETCH = "Fetch from the frontend again";
+
 
     private static void coverChoice(Activity a, String id, Runnable again) {
-        List<String> items = new ArrayList<>(Collections.singletonList("Choose a picture…"));
-        if (!PeanutsPrefs.mediaDirs(a).isEmpty()) items.add(FETCH);
-        if (ownCover(a, id)) items.add("From the game");
+        List<String> items = new ArrayList<>(Collections.singletonList(dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamepictures_choose)));
+        if (!PeanutsPrefs.mediaDirs(a).isEmpty()) items.add(dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamepictures_fetch));
+        if (ownCover(a, id)) items.add(dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamepictures_original));
         new AlertDialog.Builder(a).setTitle(dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui_cover)).setItems(items.toArray(new String[0]), (d, which) -> {
             String w = items.get(which);
             if (which == 0) pick(a, id, REQ_COVER);
-            else if (w.equals(FETCH)) fetch(a, id, true, again);
+            else if (w.equals(dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamepictures_fetch))) fetch(a, id, true, again);
             else work(a, again, () -> fromGame(a, id), null);
         }).show();
     }
 
     private static void bannerChoice(Activity a, String id, Runnable again) {
-        List<String> items = new ArrayList<>(Collections.singletonList("Choose a picture…"));
-        if (!PeanutsPrefs.mediaDirs(a).isEmpty()) items.add(FETCH);
-        if (banner(a, id).isFile()) items.add("Remove");
+        List<String> items = new ArrayList<>(Collections.singletonList(dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamepictures_choose)));
+        if (!PeanutsPrefs.mediaDirs(a).isEmpty()) items.add(dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamepictures_fetch));
+        if (banner(a, id).isFile()) items.add(dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamepictures_remove));
         new AlertDialog.Builder(a).setTitle(dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui_banner)).setItems(items.toArray(new String[0]), (d, which) -> {
             String w = items.get(which);
             if (which == 0) pick(a, id, REQ_BANNER);
-            else if (w.equals(FETCH)) fetch(a, id, false, again);
+            else if (w.equals(dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamepictures_fetch))) fetch(a, id, false, again);
             else work(a, again, () -> { Files.deleteIfExists(banner(a, id).toPath()); mark(from(a, id, "banner"), "none"); GameArt.pictureChanged(id); }, null);
         }).show();
     }
@@ -260,7 +260,7 @@ public final class GamePictures {
                 if (request == REQ_COVER) setCover(a, id, in); else setBanner(a, id, in);
                 mark(from(a, id, request == REQ_COVER ? "cover" : "banner"), "own");   // the player's own: the frontend's no longer replaces it
             }
-        }, "That file is not a picture this phone can read.");
+        }, dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamepictures_invalid));
         return true;
     }
 

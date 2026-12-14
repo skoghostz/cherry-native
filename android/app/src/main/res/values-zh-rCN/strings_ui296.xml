@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ui_amiibo_pictures">amiibo 图片</string>
+    <string name="ui_play_with_other_apps_sound">与其他应用同时播放声音</string>
+    <string name="ui_graphics_driver_notice">图形驱动提示</string>
+    <string name="ui_preparing_graphics_notice">正在准备图形资源的提示</string>
+    <string name="ui_start_screen">启动画面</string>
+    <string name="ui_beta_updates">测试版更新</string>
+    <string name="ui_changelog">更新日志</string>
+    <string name="ui_app_update">应用更新</string>
+    <string name="ui_quick_menu_button">快捷菜单按键</string>
+    <string name="ui_companion_beside_the_game">在游戏旁显示辅助界面</string>
+    <string name="ui_companion_on_a_tv">在电视上显示辅助界面</string>
+    <string name="ui_home_view">首页视图</string>
+    <string name="ui296_pop_ups">弹窗</string>
+    <string name="ui296_pop_up_place">弹窗位置</string>
+    <string name="ui296_pop_up_time">弹窗显示时长</string>
+    <string name="ui296_pop_up_size">弹窗大小</string>
+    <string name="ui296_pop_ups_at_once">同时显示的弹窗数量</string>
+    <string name="ui296_pop_up_sound">弹窗提示音</string>
+    <string name="ui296_update_and_dlc_folder">更新和 DLC 文件夹</string>
+    <string name="ui296_build_folder">构建文件夹</string>
+    <string name="ui296_frontend_pictures">前端封面图片</string>
+    <string name="ui296_frontend_folder">前端文件夹</string>
+    <string name="ui296_grp_builds">构建</string>
+    <string name="ui296_crt_filter">CRT 滤镜</string>
+    <string name="ui296_crt_filter_bottom">下屏 CRT 滤镜</string>
+    <string name="ui296_grp_companion">辅助屏幕</string>
+    <string name="ui296_sec_users">用户</string>
+    <string name="ui296_line_users">选择游玩用户，并管理游戏可用的 Mii 和 amiibo。</string>
+    <string name="ui296_grp_popups">弹窗</string>
+    <string name="ui296_grp_notices">提示</string>
+    <string name="ui296_grp_answers">常见问题</string>
+    <string name="ui296_questions_and_answers">常见问题与解答</string>
+</resources>

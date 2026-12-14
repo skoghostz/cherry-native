@@ -91,7 +91,7 @@ final class ScreensCard {
         name.setAccessibilityHeading(true);
         words.addView(name);
         LinearLayout chips = PUi.row(a);
-        chips.addView(PUi.chip(a, kind.label));
+        chips.addView(PUi.chip(a, dev.nxnative.android.Tx.display(kind.label)));
         tvChip = PUi.chip(a, dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui_tv_connected));
         LinearLayout.LayoutParams cl = PUi.wrap();
         cl.setMarginStart(PUi.dp(a, 6));
@@ -119,7 +119,7 @@ final class ScreensCard {
     /** The device's own name (its model), its kind when it has none */
     private static String name(DeviceScreens.Kind kind) {
         String m = Build.MODEL == null ? "" : Build.MODEL.trim();
-        return m.isEmpty() ? kind.label : m;
+        return m.isEmpty() ? dev.nxnative.android.Tx.display(kind.label) : m;
     }
 
     /** A setting of Screens changed (LibrarySettings.refreshRows): the picture and its sentence follow */
@@ -132,14 +132,14 @@ final class ScreensCard {
         if (a.isDestroyed()) return;
         DeviceScreens.State s = state(a);
         picture.show(DeviceScreens.picture(kind, s));
-        line.setText(DeviceScreens.line(kind, s));
+        line.setText(dev.nxnative.android.Tx.display(DeviceScreens.line(kind, s)));
         tvChip.setVisibility(s.tv ? View.VISIBLE : View.GONE);
     }
 
     /** The line at the end of Screens about the rows this device does not show; null on a device with a second screen */
     static View missing(Activity a, DeviceScreens.Kind kind) {
         String m = DeviceScreens.missing(kind);
-        return m == null ? null : PUi.small(a, m);
+        return m == null ? null : PUi.small(a, dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.screenshot_screen_no_second));
     }
 
     /** The boxes of DeviceScreens.picture, each laid out at its fractions of a picture twice as wide as high */
@@ -210,7 +210,7 @@ final class ScreensCard {
             default: fill = PUi.col(c, R.color.bn_card); stroke = PUi.col(c, R.color.bn_card_stroke); ink = text2; break;   // ANDROID
         }
         TextView t = new TextView(c);
-        t.setText(b.word);
+        t.setText(dev.nxnative.android.Tx.display(b.word));
         t.setTextColor(ink);
         t.setTypeface(PUi.face(700));
         t.setGravity(Gravity.CENTER);

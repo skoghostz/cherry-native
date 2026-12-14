@@ -84,7 +84,7 @@ final class LibraryFolders {
             if (!k.full(a)) kinds.add(kinds.isEmpty() ? k.label : Character.toLowerCase(k.label.charAt(0)) + k.label.substring(1));
         }
         String what = or(kinds);
-        return any ? what + ". As many as you like." : "Add the folders with your " + Character.toLowerCase(what.charAt(0)) + what.substring(1);
+        return dev.nxnative.android.Tx.folderSummary(any ? what + ". As many as you like." : "Add the folders with your " + Character.toLowerCase(what.charAt(0)) + what.substring(1));
     }
 
     /** "A, b or c" (with the comma before "or" when there are three or more, as the app's other lists) */

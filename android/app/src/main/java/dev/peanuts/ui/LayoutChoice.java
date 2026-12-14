@@ -141,7 +141,7 @@ public final class LayoutChoice {
         c.setFocusable(true);
         c.setClickable(true);
         c.setDefaultFocusHighlightEnabled(false);
-        c.setContentDescription(NAMES[i]);
+        c.setContentDescription(dev.nxnative.android.Tx.display(NAMES[i]));
         ImageView pic = new ImageView(a);
         int id = a.getResources().getIdentifier(PICTURES[i], "drawable", a.getPackageName());
         if (id != 0) pic.setImageResource(id);
@@ -157,12 +157,12 @@ public final class LayoutChoice {
                     android.view.Gravity.TOP | android.view.Gravity.START));
         }
         c.addView(top, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.round(PICTURE_DP * dp)));   // one box for every picture, so the names line up
-        TextView name = PUi.text(a, NAMES[i], 15, R.color.bn_text, 700);
+        TextView name = PUi.text(a, dev.nxnative.android.Tx.display(NAMES[i]), 15, R.color.bn_text, 700);
         name.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
         LinearLayout.LayoutParams np = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         np.topMargin = Math.round(8 * dp);
         c.addView(name, np);
-        TextView line = PUi.text(a, LINES[i], 12.5f, R.color.bn_text_2, 400);
+        TextView line = PUi.text(a, dev.nxnative.android.Tx.display(LINES[i]), 12.5f, R.color.bn_text_2, 400);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.topMargin = Math.round(2 * dp);
         c.addView(line, lp);

@@ -112,7 +112,7 @@ public final class HudSettings {
                 if (!dot) { shown++; if (((CheckBox) v).isChecked()) on++; }
             }
             itemsRow.setVisibility(custom ? View.VISIBLE : View.GONE);
-            count[0].setText(on + " of " + shown + (open[0] ? " \u25BE" : " \u25B8"));
+            count[0].setText(on + dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_hudsettings_of) + shown + (open[0] ? " \u25BE" : " \u25B8"));
         };
         sync[0].run();
         syncTag(c, p, box);
