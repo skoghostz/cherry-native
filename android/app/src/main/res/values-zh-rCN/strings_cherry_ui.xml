@@ -23,4 +23,5 @@
     <string name="cherry_quick_button_set">"在游戏内打开快捷菜单： "</string>
     <string name="cherry_quick_button_change">更改按键</string>
     <string name="cherry_quick_button_remove">移除按键</string>
+    <string name="ui_missing_save_folder">找不到存档文件夹“%1$s”。请使用应用内的存档，或重新选择存档文件夹。</string>
 </resources>

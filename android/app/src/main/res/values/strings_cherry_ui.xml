@@ -19,4 +19,5 @@
     <string name="cherry_quick_button_set">"Opens the quick menu in a game: "</string>
     <string name="cherry_quick_button_change">Change the button</string>
     <string name="cherry_quick_button_remove">Remove it</string>
+    <string name="ui_missing_save_folder">The save folder %1$s is gone. Use the app\'s save, or pick the folder again.</string>
 </resources>
