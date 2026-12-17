@@ -122,7 +122,7 @@ public final class Popups {
     /** A pop-up as the settings make it now, after one changed */
     private static void sample(Activity a) {
         if (now != null) now.clear();
-        info(a, "Pop-ups look like this", "sample");
+        info(a, dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_popups_sample), "sample");
     }
 
     // ---- on screen

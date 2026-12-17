@@ -45,7 +45,7 @@ final class AboutPage {
         made.addView(linkRow(a, AboutData.MADE_BY_NAME, null, null, null, initial(a, AboutData.MADE_BY_NAME, 36, 11)));
         PUi.add(body, made, 14);
         LinearLayout credits = section(a, a.getString(R.string.about_credits));
-        for (String[] c : AboutData.CREDITS) credits.addView(linkRow(a, c[0], c[1], null, c[2], initial(a, c[0], 36, 11)));
+        for (String[] c : AboutData.CREDITS) credits.addView(linkRow(a, c[0], dev.nxnative.android.Tx.display(c[1]), null, c[2], initial(a, c[0], 36, 11)));
         PUi.add(body, credits, 12);
         LinearLayout lic = section(a, a.getString(R.string.about_licenses));
         for (String[] l : AboutData.LICENSES) lic.addView(linkRow(a, l[0], l[1], l[2], l[3], null));
@@ -130,7 +130,7 @@ final class AboutPage {
         r.addView(out, new LinearLayout.LayoutParams(PUi.dp(a, 18), PUi.dp(a, 18)));
         r.setClickable(true);
         r.setFocusable(true);
-        r.setContentDescription(title + (line == null ? "" : ", " + line) + ", opens the browser");
+        r.setContentDescription(title + (line == null ? "" : ", " + line) + dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_aboutpage_browser));
         r.setOnClickListener(v -> { Haptics.play(v, Haptics.Word.TICK); open(a, url); });
         return r;
     }

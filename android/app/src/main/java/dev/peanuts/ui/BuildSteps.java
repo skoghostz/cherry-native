@@ -90,8 +90,8 @@ final class BuildSteps {
     /** "3 min", "Less than a minute" for a step's time; "" when it was not timed */
     static String took(long ms) {
         if (ms < 0) return "";
-        if (ms < 60_000) return "Less than a minute";
-        return Math.round(ms / 60_000.0) + " min";
+        if (ms < 60_000) return dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_display_short);
+        return Math.round(ms / 60_000.0) + dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamemenu_mins);
     }
 
     /** Whether the build runs this step (an import only for a game file that needs one, the companion only when one is installed after it) */
@@ -106,12 +106,12 @@ final class BuildSteps {
         String first = message == null ? "" : message.split("\n")[0].trim();
         if (code == null) code = "";
         switch (code) {
-            case BuildListener.CANCELLED: return first.startsWith("Paused") ? first : "Stopped by you. What it made so far is kept.";
-            case BuildListener.OUT_OF_SPACE: return first.isEmpty() ? "Not enough space. What it made so far is kept." : first;
-            case BuildListener.ADDON_MISSING: return first.isEmpty() ? "Its shaders need DLC that was not imported." : first;
-            case BuildListener.FILE_MISSING: return first.isEmpty() ? "A game file is no longer where it was found." : first;
-            case BuildListener.WRONG_VERSION: return first.isEmpty() ? "This game version is untested." : first;
-            default: return first.isEmpty() ? "The build stopped." : first;
+            case BuildListener.CANCELLED: return first.startsWith("Paused") ? first : dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_buildsteps_cancelled);
+            case BuildListener.OUT_OF_SPACE: return first.isEmpty() ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_buildsteps_full) : first;
+            case BuildListener.ADDON_MISSING: return first.isEmpty() ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_buildsteps_dlc) : first;
+            case BuildListener.FILE_MISSING: return first.isEmpty() ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_buildsteps_missing) : first;
+            case BuildListener.WRONG_VERSION: return first.isEmpty() ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_buildsteps_untested) : first;
+            default: return first.isEmpty() ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_buildsteps_end) : first;
         }
     }
 
@@ -119,16 +119,16 @@ final class BuildSteps {
     static String shortCause(String code) {
         if (code == null) code = "";
         switch (code) {
-            case BuildListener.CANCELLED: return "Stopped by you";
-            case BuildListener.OUT_OF_SPACE: return "Stopped: not enough space";
-            case BuildListener.ADDON_MISSING: return "Stopped: its shaders need the DLC";
-            case BuildListener.FILE_MISSING: return "Stopped: a game file is gone";
-            case BuildListener.FILE_DAMAGED: return "Stopped: a game file is damaged";
-            case BuildListener.WRONG_VERSION: return "Stopped: untested game version";
-            case BuildListener.INVALID_DUMP: return "Stopped: the game files cannot be used";
-            case BuildListener.VERSION_UNPLAYABLE: return "Stopped: it needs another game version";   // PEANUTS: a guest Vulkan game's other version (#2184)
-            case BuildListener.STALLED: return "Stopped: it made no progress";
-            default: return "Stopped";
+            case BuildListener.CANCELLED: return dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_buildsteps_cancel);
+            case BuildListener.OUT_OF_SPACE: return dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_buildsteps_space);
+            case BuildListener.ADDON_MISSING: return dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_buildsteps_addon);
+            case BuildListener.FILE_MISSING: return dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_buildsteps_file);
+            case BuildListener.FILE_DAMAGED: return dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_buildsteps_damaged);
+            case BuildListener.WRONG_VERSION: return dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_buildsteps_wrong);
+            case BuildListener.INVALID_DUMP: return dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_buildsteps_invalid);
+            case BuildListener.VERSION_UNPLAYABLE: return dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_buildsteps_version);   // PEANUTS: a guest Vulkan game's other version (#2184)
+            case BuildListener.STALLED: return dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_buildsteps_stalled);
+            default: return dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_buildsteps_stopped);
         }
     }
 }

@@ -108,7 +108,7 @@ public final class PlayTime {
             if (ms < 60_000 || Math.abs(System.currentTimeMillis() - end) > 120_000) return null;
             PlayLedger.Entry all = PlayLedger.parse(read(file(c))).get(p[0].toUpperCase(java.util.Locale.ROOT));
             String name = p.length > 3 && !p[3].trim().isEmpty() ? p[3].trim() : "Played";
-            return name + ": " + PlayLedger.text(ms) + " this time" + (all != null && all.ms > ms ? ", " + PlayLedger.text(all.ms) + " in all" : "");
+            return name + ": " + dev.nxnative.android.Tx.duration(PlayLedger.text(ms)) + dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_playtime_this) + (all != null && all.ms > ms ? ", " + dev.nxnative.android.Tx.duration(PlayLedger.text(all.ms)) + dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_playtime_all) : "");
         } catch (RuntimeException e) { return null; }
     }
 
@@ -119,7 +119,7 @@ public final class PlayTime {
         if (ms <= 0) return null;
         int n = 0;
         for (PlayLedger.Entry e : m.values()) if (e.ms > 0) n++;
-        return PlayLedger.text(ms) + " across " + n + (n == 1 ? " game" : " games");
+        return dev.nxnative.android.Tx.duration(PlayLedger.text(ms)) + dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_playtime_across) + n + (n == 1 ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_librarysettings_game) : dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_librarysettings_games));
     }
 
     private static void flushAsync(Context c) {
@@ -162,8 +162,8 @@ public final class PlayTime {
     public static CharSequence line(Context c, String titleId) {
         PlayLedger.Entry e = of(c, titleId);
         if (e == null) return null;
-        return dev.peanuts.ui.PUi.joined(PlayLedger.text(e.ms),
-                e.last > 0 ? "last " + java.text.DateFormat.getDateInstance(java.text.DateFormat.MEDIUM).format(new java.util.Date(e.last)) : null);
+        return dev.peanuts.ui.PUi.joined(dev.nxnative.android.Tx.duration(PlayLedger.text(e.ms)),
+                e.last > 0 ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_playtime_last) + java.text.DateFormat.getDateInstance(java.text.DateFormat.MEDIUM).format(new java.util.Date(e.last)) : null);
     }
 
     private static String key(Activity a, String id) {

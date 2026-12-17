@@ -25,7 +25,7 @@ public final class QuickButton {
     /** The row's value: the button, or that none is set */
     public static String label(Context c) {
         int k = key(c);
-        return k == 0 ? "Not set: hold Home (on the AYN Thor: Back) for the quick menu" : "Opens the quick menu in a game: " + name(k);
+        return k == 0 ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cherry_quick_button_unset) : dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cherry_quick_button_set) + name(k);
     }
 
     /** A button's name as players know it */
@@ -39,17 +39,17 @@ public final class QuickButton {
             case KeyEvent.KEYCODE_BUTTON_R1: return "R";
             case KeyEvent.KEYCODE_BUTTON_L2: return "ZL";
             case KeyEvent.KEYCODE_BUTTON_R2: return "ZR";
-            case KeyEvent.KEYCODE_BUTTON_THUMBL: return "Left stick press";
-            case KeyEvent.KEYCODE_BUTTON_THUMBR: return "Right stick press";
+            case KeyEvent.KEYCODE_BUTTON_THUMBL: return dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_quickbutton_stick_l);
+            case KeyEvent.KEYCODE_BUTTON_THUMBR: return dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_quickbutton_stick_r);
             case KeyEvent.KEYCODE_BUTTON_START: return "+ (Start)";
             case KeyEvent.KEYCODE_BUTTON_SELECT: return "− (Select)";
             case KeyEvent.KEYCODE_BUTTON_C: return "C";
             case KeyEvent.KEYCODE_BUTTON_Z: return "Z";
-            case KeyEvent.KEYCODE_DPAD_UP: return "D-pad up";
-            case KeyEvent.KEYCODE_DPAD_DOWN: return "D-pad down";
-            case KeyEvent.KEYCODE_DPAD_LEFT: return "D-pad left";
-            case KeyEvent.KEYCODE_DPAD_RIGHT: return "D-pad right";
-            case KeyEvent.KEYCODE_DPAD_CENTER: return "D-pad centre";
+            case KeyEvent.KEYCODE_DPAD_UP: return dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_quickbutton_dpad_u);
+            case KeyEvent.KEYCODE_DPAD_DOWN: return dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_quickbutton_dpad_d);
+            case KeyEvent.KEYCODE_DPAD_LEFT: return dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_quickbutton_dpad_l);
+            case KeyEvent.KEYCODE_DPAD_RIGHT: return dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_quickbutton_dpad_r);
+            case KeyEvent.KEYCODE_DPAD_CENTER: return dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_quickbutton_dpad_c);
             default:
                 if (k >= KeyEvent.KEYCODE_BUTTON_1 && k <= KeyEvent.KEYCODE_BUTTON_16) return "Button " + (k - KeyEvent.KEYCODE_BUTTON_1 + 1);
                 String s = KeyEvent.keyCodeToString(k).replace("KEYCODE_", "").replace("BUTTON_", "").replace('_', ' ').toLowerCase(java.util.Locale.ROOT);
@@ -78,9 +78,9 @@ public final class QuickButton {
 
     /** Why a button cannot be it, null when it can */
     static String refused(int k) {
-        if (k == KeyEvent.KEYCODE_BUTTON_MODE) return "Home opens the game menu already, and held the quick menu.";
-        if (k == KeyEvent.KEYCODE_HOME || k == KeyEvent.KEYCODE_APP_SWITCH || k == KeyEvent.KEYCODE_POWER) return "Android keeps that button for itself.";
-        if (k == KeyEvent.KEYCODE_VOLUME_UP || k == KeyEvent.KEYCODE_VOLUME_DOWN || k == KeyEvent.KEYCODE_VOLUME_MUTE) return "That button sets the volume.";
+        if (k == KeyEvent.KEYCODE_BUTTON_MODE) return dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_quickbutton_home);
+        if (k == KeyEvent.KEYCODE_HOME || k == KeyEvent.KEYCODE_APP_SWITCH || k == KeyEvent.KEYCODE_POWER) return dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_quickbutton_reserved);
+        if (k == KeyEvent.KEYCODE_VOLUME_UP || k == KeyEvent.KEYCODE_VOLUME_DOWN || k == KeyEvent.KEYCODE_VOLUME_MUTE) return dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_quickbutton_volume);
         return null;
     }
 
@@ -100,7 +100,7 @@ public final class QuickButton {
         if (k == 0) { setUp(a, done); return; }
         new AlertDialog.Builder(a)
                 .setTitle(dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui_quick_menu_button_2) + name(k))
-                .setItems(new CharSequence[] {"Change the button", "Remove it"}, (d, w) -> {
+                .setItems(new CharSequence[] {dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cherry_quick_button_change), dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cherry_quick_button_remove)}, (d, w) -> {
                     if (w == 0) setUp(a, done);
                     else { PeanutsPrefs.quickKey(a, 0); if (done != null) done.run(); }
                 })
@@ -119,7 +119,7 @@ public final class QuickButton {
             if (k == KeyEvent.KEYCODE_BACK || !fromController(e)) return false;   // Back cancels; a keyboard's keys and the screen's work the dialog
             if (e.getAction() != KeyEvent.ACTION_DOWN || e.getRepeatCount() > 0) return true;
             String no = refused(k);
-            if (no != null) { d.setMessage(no + " Press another button, or Back to cancel."); return true; }
+            if (no != null) { d.setMessage(no + dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_quickbutton_different)); return true; }
             d.dismiss();
             if (games(k)) warn(a, k, done); else take(a, k, done);
             return true;
@@ -130,9 +130,9 @@ public final class QuickButton {
     /** A button games use: taken only when the player says so */
     private static void warn(Activity a, int k, Runnable done) {
         new AlertDialog.Builder(a)
-                .setTitle(name(k) + " is a button games use")
+                .setTitle(name(k) + dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_quickbutton_used))
                 .setMessage(dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui_while_it_opens_the_quick_menu_the)
-                        + "A button games leave free, such as an extra button on the back of the controller, is better.")
+                        + dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_quickbutton_spare))
                 .setPositiveButton(dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui_use_it_anyway), (x, w) -> take(a, k, done))
                 .setNegativeButton(dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui_pick_another), (x, w) -> setUp(a, done))
                 .show();
@@ -140,7 +140,7 @@ public final class QuickButton {
 
     private static void take(Activity a, int k, Runnable done) {
         PeanutsPrefs.quickKey(a, k);
-        Toast.makeText(a, name(k) + " now opens the quick menu in a game", Toast.LENGTH_SHORT).show();
+        Toast.makeText(a, name(k) + dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_quickbutton_chosen), Toast.LENGTH_SHORT).show();
         if (done != null) done.run();
     }
 }

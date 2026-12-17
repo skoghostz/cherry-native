@@ -406,7 +406,7 @@ public final class MainActivity extends Activity {
     }
 
     /** PEANUTS: the count Peanuts' About shows (dev.peanuts.ui.Cracked, made from these taps), in its words: upstream's line said "Bananas Popped" (n: the taps, now in it) */
-    private String poppedLine(long n) { return "Peanuts cracked: " + java.text.NumberFormat.getIntegerInstance().format(dev.peanuts.ui.Cracked.total(this)); }
+    private String poppedLine(long n) { return dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.screenshot_achievement_count) + java.text.NumberFormat.getIntegerInstance().format(dev.peanuts.ui.Cracked.total(this)); }
 
     /** The player wiki (its pages are written and kept up to date on the project's site, so the app links to it and keeps no copy) */
     static final String WIKI_URL = "https://github.com/igawa6/peanuts-native/blob/main/peanuts/docs/FAQ.md";   // PEANUTS: this fork's questions and answers (upstream: Banana Native's player wiki, which describes that app's screens and games)
@@ -877,7 +877,7 @@ public final class MainActivity extends Activity {
             }).setNegativeButton(Tx.s(R.string.common_cancel), null).show();
             else pickSound();
         });
-        snd.value(UiSound.custom(this).isFile() ? Tx.s(R.string.settings_your_sound) : "Built-in");
+        snd.value(UiSound.custom(this).isFile() ? Tx.s(R.string.settings_your_sound) : dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui_built_in));
         look.addView(snd.view);
         if (BuildConfig.DEBUG) look.addView(new Ui.Setting(this, "🧪", Tx.s(R.string.settings_sample_games), null).toggle(this, Prefs.demoGames(this), (b, on) -> { Prefs.demoGames(this, on); refresh(); })
                 .value(Tx.s(R.string.settings_test_builds_shows_sample_tiles)).view);
@@ -1767,7 +1767,7 @@ public final class MainActivity extends Activity {
         if (saveGone != null) {   // a picked save folder that is gone: the start would make a new empty save there, so it asks first
             Problem s = new Problem(Tx.s(R.string.prepare_save_folder_gone), false);
             s.saveGone = saveGone;
-            s.reason = GameFile.saveGoneText(saveGone.getName());
+            s.reason = Tx.s(R.string.ui_missing_save_folder, saveGone.getName());
             s.detail = saveGone.getPath();
             return s;
         }

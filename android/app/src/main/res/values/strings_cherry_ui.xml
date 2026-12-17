@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="cherry_setup_welcome">Welcome</string>
+    <string name="cherry_setup_welcome_note">Your own Switch games, built for this device. Five short steps: your Switch 2 games, then file access, keys, firmware and Switch 1 games. Any of them can wait for later.</string>
+    <string name="cherry_setup_switch2_title">Add your Switch 2 games</string>
+    <string name="cherry_setup_switch2_note">A dump folder (base/, updates/) or a .nup file of your own Switch 2 game. No keys are needed.</string>
+    <string name="cherry_setup_access_title">Allow file access</string>
+    <string name="cherry_setup_access_note">The app reads your games and your firmware where you keep them, on this device or an SD card. Android asks for this once.</string>
+    <string name="cherry_setup_keys_title">Add your keys</string>
+    <string name="cherry_setup_keys_note">The prod.keys of your own console. The app opens NSP and XCI files with them; they never leave this device.</string>
+    <string name="cherry_setup_firmware_title">Add your firmware</string>
+    <string name="cherry_setup_firmware_note">Games take their fonts from it, Miis their parts. The same version as your keys.</string>
+    <string name="cherry_setup_games_title">Where are your games?</string>
+    <string name="cherry_setup_games_note">Every folder with NSP, NSZ, XCI, XCZ, .nup files or dump folders. Add each place you keep games.</string>
+    <string name="cherry_settings_search">Search settings</string>
+    <string name="cherry_settings_sections">Sections of Settings</string>
+    <string name="cherry_settings_about_note">The app, the games in it and the people who made it.</string>
+    <string name="cherry_quick_button_unset">Not set: hold Home (on the AYN Thor: Back) for the quick menu</string>
+    <string name="cherry_quick_button_set">"Opens the quick menu in a game: "</string>
+    <string name="cherry_quick_button_change">Change the button</string>
+    <string name="cherry_quick_button_remove">Remove it</string>
+    <string name="ui_missing_save_folder">The save folder %1$s is gone. Use the app\'s save, or pick the folder again.</string>
+</resources>

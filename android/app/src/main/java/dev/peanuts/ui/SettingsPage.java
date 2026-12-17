@@ -267,7 +267,7 @@ public final class SettingsPage {
         title.setAccessibilityHeading(true);
         title.setPadding(PUi.dp(a, 14), 0, PUi.dp(a, 8), 0);
         h.addView(title, PUi.weight());
-        h.addView(iconButton(a, "search", R.drawable.ic_search, "Search settings", v -> openSearch(a)));
+        h.addView(iconButton(a, "search", R.drawable.ic_search, dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cherry_settings_search), v -> openSearch(a)));
         col.addView(h);
         int avail = Math.min(a.getResources().getConfiguration().screenWidthDp, PAGE_DP) - 40;
         int cols = Math.max(3, Math.min(5, avail / 160));
@@ -471,7 +471,7 @@ public final class SettingsPage {
             List<Item> items = groups.get(label);
             if (items == null || items.isEmpty() || skip.contains(label)) continue;
             items.sort((x, y) -> Integer.compare(SettingsSections.order(s, label, x.title), SettingsSections.order(s, label, y.title)));   // stable: unknown rows keep their order
-            PUi.add(into, PUi.section(a, label), first ? 14 : 18);
+            PUi.add(into, PUi.section(a, dev.nxnative.android.Tx.display(label)), first ? 14 : 18);
             LinearLayout card = PUi.add(into, PUi.listCard(a), 6);
             for (Item it : items) {
                 card.addView(it.view);
@@ -486,16 +486,16 @@ public final class SettingsPage {
     private static View top(Activity a, SettingsSections.Section s) {
         LinearLayout h = PUi.row(a);
         h.setMinimumHeight(PUi.dp(a, wide ? 48 : 56));   // wide: level with the sidebar's Back and "Settings"
-        if (!wide) h.addView(tablet ? PUi.back(a, v -> toHub()) : iconButton(a, "menu", R.drawable.ic_more, "Sections of Settings", v -> openDrawer(a)));
+        if (!wide) h.addView(tablet ? PUi.back(a, v -> toHub()) : iconButton(a, "menu", R.drawable.ic_more, dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cherry_settings_sections), v -> openDrawer(a)));
         LinearLayout t = new LinearLayout(a);
         t.setOrientation(LinearLayout.VERTICAL);
         t.setPadding(PUi.dp(a, wide ? 4 : 14), 0, PUi.dp(a, 8), 0);
         TextView title = wide ? PUi.heading(a, s.label) : PUi.text(a, s.label, 22, R.color.bn_text, 800);
         title.setAccessibilityHeading(true);
         t.addView(title);
-        t.addView(wide ? line(a, s.line, 13) : line(a, "Settings", 12));
+        t.addView(wide ? line(a, s.line, 13) : line(a, dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui_settings), 12));
         h.addView(t, PUi.weight());
-        h.addView(iconButton(a, "search", R.drawable.ic_search, "Search settings", v -> openSearch(a)));
+        h.addView(iconButton(a, "search", R.drawable.ic_search, dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cherry_settings_search), v -> openSearch(a)));
         return h;
     }
 
@@ -935,7 +935,7 @@ public final class SettingsPage {
         e.icon = icon(s);
         e.title = s.label;
         // BUILD-A item 21: About shows no "Peanuts cracked" count (Cherry Native)
-        e.place = "Settings";
+        e.place = dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui_settings);
         e.text = s.line;
         e.rows = new ArrayList<>();
         LinearLayout page = pages.get(key);
@@ -985,7 +985,7 @@ public final class SettingsPage {
         LinearLayout results = new LinearLayout(a);
         results.setOrientation(LinearLayout.VERTICAL);
         PUi.add(box, results, 4);
-        android.app.AlertDialog d = PUi.sheet(a, "Search settings", box).setNegativeButton(dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui_close), null).create();
+        android.app.AlertDialog d = PUi.sheet(a, dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cherry_settings_search), box).setNegativeButton(dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui_close), null).create();
         q.addTextChangedListener(new android.text.TextWatcher() {
             @Override public void beforeTextChanged(CharSequence x, int st, int c, int af) {}
             @Override public void onTextChanged(CharSequence x, int st, int b, int c) {}

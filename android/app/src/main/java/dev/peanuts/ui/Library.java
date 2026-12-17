@@ -365,9 +365,9 @@ public final class Library {
             row = new LinearLayout(a);
             row.setOrientation(LinearLayout.HORIZONTAL);
             row.setGravity(Gravity.TOP);
-            find = headerAction(a, R.drawable.ic_search, "Find", "Find a game", null, Haptics.on(Haptics.Word.CLICK, v -> act(a, l -> l.findPressed(dock))));
-            sort = headerAction(a, R.drawable.ic_sort, "Sort", "Sort", null, Haptics.on(Haptics.Word.CLICK, v -> act(a, Library::sortDialog)));
-            view = headerAction(a, R.drawable.ic_sort, "View", "View", null, Haptics.on(Haptics.Word.CLICK, v -> act(a, l -> l.nextView((View) v.getParent()))));   // the name shows under the button and its word
+            find = headerAction(a, R.drawable.ic_search, dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_library_find), dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_library_find_game), null, Haptics.on(Haptics.Word.CLICK, v -> act(a, l -> l.findPressed(dock))));
+            sort = headerAction(a, R.drawable.ic_sort, dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_library_sort), dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_library_sort), null, Haptics.on(Haptics.Word.CLICK, v -> act(a, Library::sortDialog)));
+            view = headerAction(a, R.drawable.ic_sort, dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_library_view), dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_library_view), null, Haptics.on(Haptics.Word.CLICK, v -> act(a, l -> l.nextView((View) v.getParent()))));   // the name shows under the button and its word
             buildAll = headerAction(a, R.drawable.ic_build, "Build all", "Build all that need it", null, v -> act(a, Library::buildAllAsk));
             findCaption = (TextView) ((ViewGroup) find).getChildAt(1);
             findCaption.setMaxWidth(PUi.dp(a, 88));
@@ -390,7 +390,7 @@ public final class Library {
             find.setVisibility(several || !findText.isEmpty() ? View.VISIBLE : View.GONE);   // one game: nothing to find or sort
             sort.setVisibility(several ? View.VISIBLE : View.GONE);
             findCaption.setText(findText.isEmpty() ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.defb_lib_find) : findText);
-            ((ViewGroup) find).getChildAt(0).setContentDescription(findText.isEmpty() ? "Find a game" : "Find: " + findText);
+            ((ViewGroup) find).getChildAt(0).setContentDescription(findText.isEmpty() ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_library_find_game) : "Find: " + findText);
             Drawable d = CoverMarks.icon(a, HomeViews.ICONS[homeView], PUi.col(a, R.color.bn_text));
             if (d != null) viewIcon.setImageDrawable(d);
             viewIcon.setContentDescription("View: " + HomeViews.NAMES[homeView] + ". Press for the next view, hold to choose");
@@ -1689,7 +1689,7 @@ public final class Library {
         focusRing(p, PUi.col(a, R.color.bn_tint));
         p.setFocusable(true);
         p.setClickable(true);
-        p.setContentDescription("Continue " + r.name());
+        p.setContentDescription(dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_library_go) + r.name());
         p.setOnClickListener(v -> { Haptics.play(v, Haptics.Word.HEAVY); Motion.press(tile); play(r); });
         p.setOnKeyListener(shoulders);
         track(p, "continue", null);
@@ -1767,7 +1767,7 @@ public final class Library {
         n.setEllipsize(TextUtils.TruncateAt.END);
         words.addView(n);
         dev.peanuts.launch.PlayLedger.Entry e = play(r.id());
-        if (e != null) words.addView(PUi.text(a, HomeViews.playLine(e.ms, e.lastRun)[0] + " played", 13, R.color.bn_text_2, 500));
+        if (e != null) words.addView(PUi.text(a, dev.nxnative.android.Tx.duration(HomeViews.playLine(e.ms, e.lastRun)[0]) + dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_library_played), 13, R.color.bn_text_2, 500));
         LinearLayout.LayoutParams wl = PUi.weight();
         wl.leftMargin = PUi.dp(a, 12);
         wl.rightMargin = PUi.dp(a, 8);
@@ -1980,7 +1980,7 @@ public final class Library {
             animateNext = true; render();
         });
         apart.setOnCheckedChangeListener((x, on) -> { Haptics.play(x, Haptics.Word.CLICK); PeanutsPrefs.librarySortGrouped(a, on); animateNext = true; render(); });
-        PUi.sheet(a, "Sort", wrap).setPositiveButton(dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.common_done), null).show();
+        PUi.sheet(a, dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_library_sort), wrap).setPositiveButton(dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.common_done), null).show();
     }
 
     private void findDialog() {
@@ -1992,7 +1992,7 @@ public final class Library {
         LinearLayout wrap = new LinearLayout(a);
         wrap.setOrientation(LinearLayout.VERTICAL);
         wrap.addView(e, PUi.fill());
-        AlertDialog d = PUi.sheet(a, "Find", wrap).setPositiveButton(dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui_find), (x, w) -> { find = e.getText().toString().trim(); animateNext = true; render(); })
+        AlertDialog d = PUi.sheet(a, dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_library_find), wrap).setPositiveButton(dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui_find), (x, w) -> { find = e.getText().toString().trim(); animateNext = true; render(); })
                 .setNegativeButton(dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui_cancel), null).setNeutralButton(find.isEmpty() ? null : dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.game_clear), (x, w) -> { find = ""; animateNext = true; render(); }).create();
         e.setOnEditorActionListener((v, id, ev) -> { find = e.getText().toString().trim(); d.dismiss(); animateNext = true; render(); return true; });
         d.show();
@@ -2164,10 +2164,10 @@ public final class Library {
         /** A, as the bottom screen's card says it; null when the game has none (listed, not supported: Game page is its Y) */
         String primaryLabel() {
             int st = r.status();
-            if (building) return "Open Builds";
-            if (st == READY) return askFound ? "Update…" : kitFix ? "Rebuild…" : r.game != null ? "Play" : "Open";
-            if (st == BUILD) return "Build…";
-            return r.game != null ? null : "Details";
+            if (building) return dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_library_open_builds);
+            if (st == READY) return askFound ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_library_update) : kitFix ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_library_remake) : r.game != null ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_library_play) : dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_library_open);
+            if (st == BUILD) return dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_library_build);
+            return r.game != null ? null : dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_library_details);
         }
 
         int primaryIcon() {
@@ -2177,10 +2177,10 @@ public final class Library {
 
         /** Y's words on one screen (where it is the long press, or Stop), null when it is the same as A */
         String secondLabel() {
-            if (ownBuild && !stopped) return "Stop";
-            if (queued) return "Remove from queue";
+            if (ownBuild && !stopped) return dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamesheet_stop);
+            if (queued) return dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_library_unqueue);
             if (r.status() == BUILD) return null;
-            return r.game != null ? "Game page" : null;
+            return r.game != null ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui_game_page) : null;
         }
 
         Runnable secondAction() { return ownBuild && !stopped ? stopAsk(name) : queued ? () -> removeAsk(qi) : hold; }
@@ -2209,18 +2209,18 @@ public final class Library {
         // (r.title == null) keeps today's plain "Build needed" since LibraryScanner never looked at it
         LibraryScanner.VersionState vs = r.title != null ? r.title.versionState : r.directMissing() ? LibraryScanner.VersionState.FILE_GONE : LibraryScanner.VersionState.UNKNOWN;
         boolean fileGone = vs == LibraryScanner.VersionState.FILE_GONE, wrongVersion = vs == LibraryScanner.VersionState.UNSUPPORTED;
-        String buildWords = fileGone ? "File gone" : wrongVersion ? "Wrong version" : "Build needed";
-        k.state = k.building ? (k.stopped || k.queueStopped ? "Build stopped" : k.queued ? queuedWords(k.qi) : PUi.joined("Building", k.ownBuild ? b.percent + " %" : "in progress"))
-                : st == READY ? "Ready" : st == BUILD ? buildWords : a.getString(R.string.not_supported_yet);
+        String buildWords = fileGone ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_library_gone) : wrongVersion ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_library_wrong) : dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_library_need);
+        k.state = k.building ? (k.stopped || k.queueStopped ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_library_stopped) : k.queued ? queuedWords(k.qi) : PUi.joined(dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamesheet_building), k.ownBuild ? b.percent + " %" : dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_library_progress)))
+                : st == READY ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_library_ready) : st == BUILD ? buildWords : a.getString(R.string.not_supported_yet);
         k.stateColor = k.building ? (k.stopped || k.queueStopped ? R.color.bn_danger : k.queued ? R.color.bn_text_2 : R.color.bn_accent)
                 : st == READY ? R.color.bn_text : st == BUILD ? (fileGone || wrongVersion ? R.color.bn_danger : R.color.bn_accent) : R.color.bn_danger;   // Ready reads by its green check
         // a newer update or new add-ons beside a built game's .nup (issue #120): the cover says so, and a tap asks before it takes them in ("Not now" asks no more for these)
         k.found = !k.building && st == READY ? found(r) : null;
         k.askFound = k.found != null && !k.found.key().equals(PeanutsPrefs.foundSeen(a, r.id()));
-        if (k.found != null) k.state = PUi.joined(k.state, UpdateFound.what(k.found, updateName(r, k.found)) + (k.askFound ? "" : ", for later"));   // as the bottom screen's card
+        if (k.found != null) k.state = PUi.joined(k.state, UpdateFound.what(k.found, updateName(r, k.found)) + (k.askFound ? "" : dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_library_later)));   // as the bottom screen's card
         // a newer build kit changed what this game's build reads (a fix, dev.peanuts.build.Kits): the cover says so, and a tap asks (Play now asks again the next day)
         k.kitFix = !k.building && kitFix(r);
-        if (k.kitFix) k.state = PUi.joined(k.state, "A fix is ready");
+        if (k.kitFix) k.state = PUi.joined(k.state, dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_library_fix));
 
         FrameLayout cover = new FrameLayout(a);
         int pad = PUi.dp(a, padDp);
@@ -2539,7 +2539,7 @@ public final class Library {
             clp.rightMargin = PUi.dp(a, 6);
             time.addView(c, clp);
         }
-        TextView t = PUi.text(a, HomeViews.playShort(ms), 14, ms > 0 ? R.color.bn_text : R.color.bn_text_2, ms > 0 ? 600 : 400);
+        TextView t = PUi.text(a, dev.nxnative.android.Tx.duration(HomeViews.playShort(ms)), 14, ms > 0 ? R.color.bn_text : R.color.bn_text_2, ms > 0 ? 600 : 400);
         t.setSingleLine(true);
         if (ms <= 0) time.setAlpha(0.75f);
         time.addView(t);
@@ -2882,7 +2882,7 @@ public final class Library {
             if (pl[i].isEmpty()) continue;
             if (i == 2) sb.append("    ");
             int from = sb.length();
-            sb.append(pl[i]);
+            sb.append(dev.nxnative.android.Tx.duration(pl[i]));
             sb.setSpan(new ForegroundColorSpan(PUi.col(a, i % 2 == 0 ? R.color.bn_text : R.color.bn_text_2)), from, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             if (i % 2 == 0) sb.setSpan(new android.text.style.StyleSpan(android.graphics.Typeface.BOLD), from, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         }
@@ -3248,7 +3248,7 @@ public final class Library {
     /** Asks first, Cancel focused */
     private Runnable stopAsk(String name) {
         return () -> PUi.confirmDanger(a, "Stop the build?", "The build of " + name + " stops. What it made so far is kept, and the next build goes on from there.",
-                "Stop", () -> { Haptics.play(anchor(), Haptics.Word.CLICK); BuildPipeline.cancel(a); });
+                dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamesheet_stop), () -> { Haptics.play(anchor(), Haptics.Word.CLICK); BuildPipeline.cancel(a); });
     }
 
     /** The focused cover's card; A = the cover's tap, Y = its second action */
@@ -3263,8 +3263,8 @@ public final class Library {
             k.kind = BottomScreen.Card.K_BUILD; k.queued = true;
             k.state = queuedWords(qi);
             k.found = "It builds when the games before it are done.";
-            k.primary = tap; k.primaryLabel = "Open Builds";   // A: the cover's tap
-            k.second = () -> removeAsk(qi); k.secondLabel = "Remove from queue";   // Y: as Stop is a building cover's Y
+            k.primary = tap; k.primaryLabel = dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_library_open_builds);   // A: the cover's tap
+            k.second = () -> removeAsk(qi); k.secondLabel = dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_library_unqueue);   // Y: as Stop is a building cover's Y
             BottomScreen.focus(k, null);
             return;
         }
@@ -3274,25 +3274,25 @@ public final class Library {
             return;
         }
         if (st == READY) {
-            k.kind = BottomScreen.Card.K_READY; k.state = "Ready";
+            k.kind = BottomScreen.Card.K_READY; k.state = dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_library_ready);
             k.companion = companionVersion(r); k.played = r.used(); k.play = play(r.id());
-            k.primary = tap; k.primaryLabel = r.game != null ? "Play" : "Open"; k.primaryIcon = r.game != null ? R.drawable.ic_play : 0;
-            if (r.game != null) { k.second = hold; k.secondLabel = "Game page"; k.together = together(r, () -> bottom(r, tap, hold)); }
+            k.primary = tap; k.primaryLabel = r.game != null ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_library_play) : dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_library_open); k.primaryIcon = r.game != null ? R.drawable.ic_play : 0;
+            if (r.game != null) { k.second = hold; k.secondLabel = dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui_game_page); k.together = together(r, () -> bottom(r, tap, hold)); }
             UpdateFound.Found f = found(r);   // as on the cover: what was found, and A asks first while it is not "Not now"
             if (f != null) {
                 boolean ask = !f.key().equals(PeanutsPrefs.foundSeen(a, r.id()));
-                k.update = UpdateFound.what(f, updateName(r, f)) + (ask ? "" : ", for later");
-                if (ask) { k.primaryLabel = "Update…"; k.primaryIcon = R.drawable.ic_build; }
-            } else if (kitFix(r)) { k.update = "A fix is ready"; k.primaryLabel = "Rebuild…"; k.primaryIcon = R.drawable.ic_build; }   // A asks, as on the cover
+                k.update = UpdateFound.what(f, updateName(r, f)) + (ask ? "" : dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_library_later));
+                if (ask) { k.primaryLabel = dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_library_update); k.primaryIcon = R.drawable.ic_build; }
+            } else if (kitFix(r)) { k.update = dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_library_fix); k.primaryLabel = dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_library_remake); k.primaryIcon = R.drawable.ic_build; }   // A asks, as on the cover
         } else if (st == BUILD) {
             k.kind = BottomScreen.Card.K_BUILD;
             LibraryScanner.VersionState vs = r.title != null ? r.title.versionState : r.directMissing() ? LibraryScanner.VersionState.FILE_GONE : LibraryScanner.VersionState.UNKNOWN;
-            k.state = vs == LibraryScanner.VersionState.FILE_GONE ? "File gone" : vs == LibraryScanner.VersionState.UNSUPPORTED ? "Wrong version" : "Build needed";
+            k.state = vs == LibraryScanner.VersionState.FILE_GONE ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_library_gone) : vs == LibraryScanner.VersionState.UNSUPPORTED ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_library_wrong) : dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_library_need);
             k.found = vs == LibraryScanner.VersionState.FILE_GONE ? "Its file is no longer where it was found." : found(r.title);
-            k.primary = tap; k.primaryLabel = "Build…"; k.primaryIcon = R.drawable.ic_build;   // the sheet, as the tap
+            k.primary = tap; k.primaryLabel = dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_library_build); k.primaryIcon = R.drawable.ic_build;   // the sheet, as the tap
         } else {
             k.kind = BottomScreen.Card.K_NO_PROFILE; k.state = a.getString(R.string.not_supported_yet);
-            if (r.game != null) { k.second = hold; k.secondLabel = "Game page"; }
+            if (r.game != null) { k.second = hold; k.secondLabel = dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui_game_page); }
         }
         BottomScreen.focus(k, null);
     }
@@ -3316,7 +3316,7 @@ public final class Library {
         i.screensOff = () -> ScreensOff.show(a);
         Build b = build;
         if (b == null || !titleId.equalsIgnoreCase(b.titleId)) {
-            i.step = PUi.joined("Building", "in progress"); i.body = "Builds shows how far it is."; i.indeterminate = true;
+            i.step = PUi.joined(dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamesheet_building), dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_library_progress)); i.body = "Builds shows how far it is."; i.indeterminate = true;
             return i;
         }
         return buildInfo(b, i);
@@ -3406,10 +3406,10 @@ public final class Library {
         // EVOLVED: 274 §5 — a failed build says where it stopped and how far it got, not a shader count: "Parou em <etapa> (17 %)"
         if (b.failed) return a.getString(R.string.lib_stopped_at, b.step.equals("prepare") ? "Prepare" : b.step.equals("companion") ? "companion" : a.getString(R.string.lib_step_import), b.percent);
         switch (b.step) {
-            case "prepare": return PUi.joined("Building", "making the game");
-            case "companion": return PUi.joined("Building", "installing the dual-screen companion");
-            case "done": return "Ready";
-            default: return PUi.joined("Building", "importing the game");
+            case "prepare": return PUi.joined(dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamesheet_building), "making the game");
+            case "companion": return PUi.joined(dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamesheet_building), "installing the dual-screen companion");
+            case "done": return dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_library_ready);
+            default: return PUi.joined(dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamesheet_building), "importing the game");
         }
     }
 

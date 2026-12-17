@@ -57,7 +57,7 @@ public final class GameMenu extends FrameLayout {
         public void value(String v, boolean bad) {
             valueText = v; valueBad = bad;
             for (TextView value : values) {
-                value.setText(v == null ? "" : v);
+                value.setText(v == null ? "" : dev.nxnative.android.Tx.display(v));
                 value.setTextColor(bad ? Look.BAD : Look.QUIET);
                 value.setVisibility(v == null || v.isEmpty() ? GONE : VISIBLE);
             }
@@ -93,7 +93,7 @@ public final class GameMenu extends FrameLayout {
         scrim = new View(c);
         scrim.setBackgroundColor(Look.SCRIM);
         scrim.setOnClickListener(v -> close(null));
-        scrim.setContentDescription("Back to the game");
+        scrim.setContentDescription(dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.sidebar_game_return));
         addView(scrim, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
 
         sheet = new LinearLayout(c);
@@ -230,7 +230,7 @@ public final class GameMenu extends FrameLayout {
         r.addView(ic, new LinearLayout.LayoutParams(is, is));
         TextView t = label(c, 15, Look.TEXT, Typeface.NORMAL);
         t.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        t.setText(it.title);
+        t.setText(dev.nxnative.android.Tx.display(it.title));
         t.setSingleLine(true);
         t.setEllipsize(TextUtils.TruncateAt.END);
         t.setPadding(Look.dp(c, 10), 0, Look.dp(c, 8), 0);
@@ -249,7 +249,7 @@ public final class GameMenu extends FrameLayout {
             r.addView(ch, cl);
         }
         r.setClickable(true);
-        r.setContentDescription(it.title);
+        r.setContentDescription(dev.nxnative.android.Tx.display(it.title));
         r.setOnClickListener(v -> { pad = false; sel = indexOf(it); paint(); press(it); });
         return r;
     }
@@ -279,8 +279,8 @@ public final class GameMenu extends FrameLayout {
         ask.addView(w);
         LinearLayout b = new LinearLayout(c);
         b.setOrientation(LinearLayout.HORIZONTAL);
-        keep = button(c, "Keep playing", v -> { pad = false; cancelStop(); });
-        stopNow = button(c, "Stop", v -> { pad = false; if (stop.run != null) stop.run.run(); });
+        keep = button(c, dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.sidebar_keep_playing), v -> { pad = false; cancelStop(); });
+        stopNow = button(c, dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.sidebar_stop), v -> { pad = false; if (stop.run != null) stop.run.run(); });
         stopNow.setTextColor(Look.BAD);
         LinearLayout.LayoutParams kl = new LinearLayout.LayoutParams(0, rowPx, 1);
         LinearLayout.LayoutParams sl = new LinearLayout.LayoutParams(0, rowPx, 1);
@@ -452,8 +452,8 @@ public final class GameMenu extends FrameLayout {
         long t = startedAt.getAsLong();
         if (t <= 0) return "";
         long min = (android.os.SystemClock.elapsedRealtime() - t) / 60000;
-        if (min < 1) return "Just started";
-        if (min < 60) return "Playing for " + min + " min";
-        return "Playing for " + (min / 60) + " h" + (min % 60 > 0 ? " " + (min % 60) + " min" : "");
+        if (min < 1) return dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.sidebar_started);
+        if (min < 60) return dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamemenu_playing) + min + dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamemenu_mins);
+        return dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamemenu_playing) + (min / 60) + dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamemenu_hours) + (min % 60 > 0 ? " " + (min % 60) + dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamemenu_mins) : "");
     }
 }

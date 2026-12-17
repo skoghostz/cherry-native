@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ui_haptics">触觉反馈</string>
+    <string name="ui_motion">动效</string>
+    <string name="ui_swap_screens">交换屏幕</string>
+    <string name="ui_tv_and_monitors">电视与显示器</string>
+    <string name="ui_bottom_screen">下屏</string>
+    <string name="ui_games_without_a_companion">没有辅助界面的游戏</string>
+    <string name="ui_dual_screen_companions">双屏辅助界面</string>
+    <string name="ui_mods_tab">模组选项卡</string>
+    <string name="ui_miis">Mii 角色</string>
+</resources>

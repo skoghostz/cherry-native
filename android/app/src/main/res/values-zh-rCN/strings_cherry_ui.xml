@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ui_settings">设置</string>
+    <string name="ui296_set_up">开始设置</string>
+    <string name="ui_keys_firmware_and_folders_stay_on_this">密钥、固件和文件夹都保留在此设备上。</string>
+    <string name="ui_cheats_and_mods_in_the_quick_menu">在快捷菜单中显示金手指和模组</string>
+    <string name="cherry_setup_welcome">欢迎</string>
+    <string name="cherry_setup_welcome_note">在此设备上运行你自己的 Switch 游戏。设置分五步：添加 Switch 2 游戏、授予文件访问权限、添加密钥、添加固件，再添加 Switch 1 游戏。每一步都可以稍后完成。</string>
+    <string name="cherry_setup_switch2_title">添加 Switch 2 游戏</string>
+    <string name="cherry_setup_switch2_note">请选择从你自己的 Switch 2 游戏提取的文件夹（base/、updates/），或对应的 .nup 文件。这一步不需要密钥。</string>
+    <string name="cherry_setup_access_title">允许访问文件</string>
+    <string name="cherry_setup_access_note">应用会从设备或 SD 卡上的原位置读取游戏和固件。Android 只会请求一次此权限。</string>
+    <string name="cherry_setup_keys_title">添加密钥</string>
+    <string name="cherry_setup_keys_note">添加你自己的主机的 prod.keys 文件。应用使用这些密钥打开 NSP 和 XCI 文件，密钥只保存在此设备上。</string>
+    <string name="cherry_setup_firmware_title">添加固件</string>
+    <string name="cherry_setup_firmware_note">游戏从固件读取字体，Mii 角色则使用其中的部件。固件版本应与密钥版本一致。</string>
+    <string name="cherry_setup_games_title">游戏存放在哪里？</string>
+    <string name="cherry_setup_games_note">请添加所有用来存放游戏的文件夹，包含 NSP、NSZ、XCI、XCZ、.nup 文件或提取的游戏文件夹。</string>
+    <string name="cherry_settings_search">搜索设置</string>
+    <string name="cherry_settings_sections">设置分类</string>
+    <string name="cherry_settings_about_note">了解此应用、其中的游戏与项目开发者。</string>
+    <string name="cherry_quick_button_unset">尚未设置：长按 Home 键打开快捷菜单。AYN Thor 请长按返回键</string>
+    <string name="cherry_quick_button_set">"在游戏内打开快捷菜单： "</string>
+    <string name="cherry_quick_button_change">更改按键</string>
+    <string name="cherry_quick_button_remove">移除按键</string>
+    <string name="ui_missing_save_folder">找不到存档文件夹“%1$s”。请使用应用内的存档，或重新选择存档文件夹。</string>
+</resources>

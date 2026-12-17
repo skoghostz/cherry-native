@@ -166,7 +166,7 @@ public final class InGamePanel {
             else if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) downX[0] = -1;
             return true;
         });
-        left.setContentDescription("Open the game menu");
+        left.setContentDescription(dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_ingamepanel_open));
         left.setFocusable(false);   // never the controller's focus (its default highlight would show over the game)
         left.setDefaultFocusHighlightEnabled(false);
         left.setOnClickListener(v -> openGame(a, false));
@@ -544,9 +544,9 @@ public final class InGamePanel {
                 backingUp = false;
                 if (done != null) { backupRow.value(dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui_just_now), false); return; }
                 backupRow.value(dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui_not_backed_up), true);
-                menu.note(why.contains("no save folder") ? "This game has no save yet."
-                        : why.contains("changed while") ? "The game kept saving while it was copied. Try again in a moment."
-                        : "The backup did not finish. The save was only read, never changed.", true);
+                menu.note(why.contains("no save folder") ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_ingamepanel_no_save)
+                        : why.contains("changed while") ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_ingamepanel_retry_save)
+                        : dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_ingamepanel_fail_save), true);
             });
         }, "peanuts-menu-backup").start();
     }
@@ -561,9 +561,9 @@ public final class InGamePanel {
             Calendar now = Calendar.getInstance(), then = Calendar.getInstance();
             then.setTimeInMillis(newest);
             String hm = new SimpleDateFormat("HH:mm", Locale.getDefault()).format(new Date(newest));
-            if (now.get(Calendar.YEAR) == then.get(Calendar.YEAR) && now.get(Calendar.DAY_OF_YEAR) == then.get(Calendar.DAY_OF_YEAR)) return "Today " + hm;
+            if (now.get(Calendar.YEAR) == then.get(Calendar.YEAR) && now.get(Calendar.DAY_OF_YEAR) == then.get(Calendar.DAY_OF_YEAR)) return dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_ingamepanel_today) + hm;
             now.add(Calendar.DAY_OF_YEAR, -1);
-            if (now.get(Calendar.YEAR) == then.get(Calendar.YEAR) && now.get(Calendar.DAY_OF_YEAR) == then.get(Calendar.DAY_OF_YEAR)) return "Yesterday " + hm;
+            if (now.get(Calendar.YEAR) == then.get(Calendar.YEAR) && now.get(Calendar.DAY_OF_YEAR) == then.get(Calendar.DAY_OF_YEAR)) return dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_ingamepanel_yesterday) + hm;
             return new SimpleDateFormat("d MMM", Locale.getDefault()).format(new Date(newest));
         } catch (RuntimeException e) {
             return null;
@@ -579,7 +579,7 @@ public final class InGamePanel {
             Intent send = new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_STREAM, uri).putExtra(Intent.EXTRA_SUBJECT, "nxnative log " + log.getName());
             send.setClipData(ClipData.newRawUri(log.getName(), uri));
             send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            a.startActivity(Intent.createChooser(send, "Share " + log.getName()));
+            a.startActivity(Intent.createChooser(send, dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_ingamepanel_share) + log.getName()));
         });
     }
 
@@ -944,13 +944,13 @@ public final class InGamePanel {
     /** General (the menu's own settings): Layout, two menus, one menu at the right, or (a device with a second screen) one menu on the bottom screen */
     private static void layoutSetting(SidePanel p, LinearLayout box) {
         Activity a = (Activity) p.getContext();
-        box.addView(head(p, "Layout"));
+        box.addView(head(p, dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_ingamepanel_layout)));
         boolean second = dev.peanuts.Companion.hasSecondDisplay(a);
-        String[] names = {"Two menus", "One menu at the right", "Bottom screen"};   // the launcher's question's names (LayoutChoice); the line under them says more
+        String[] names = {dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_ingamepanel_two), dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_ingamepanel_one), dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_ingamepanel_lower)};   // the launcher's question's names (LayoutChoice); the line under them says more
         String[] notes = {
-                "Home or Back opens the game menu at the left, held the quick menu at the right.",
-                "Home or Back opens one menu at the right with Game first; held, on the tab shown last.",
-                "Home or Back opens one menu on the bottom screen, and the game stays in full view on top."};
+                dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_ingamepanel_two_hint),
+                dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_ingamepanel_one_hint),
+                dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_ingamepanel_lower_hint)};
         android.widget.RadioGroup g = new android.widget.RadioGroup(a);
         int[] ids = new int[names.length];
         for (int i = 0; i < names.length; i++) {

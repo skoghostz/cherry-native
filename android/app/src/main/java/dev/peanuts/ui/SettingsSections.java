@@ -144,7 +144,8 @@ public final class SettingsSections {
                         g("defb_grp_look", "Look", app("settings_language_title", "Language", "settings", "language"), app("settings_theme", "Theme", "settings", "ui_theme"),
                                 app("settings_background", "Background", "settings", "ui_background"), app("settings_home_layout", "Home layout", "library", "home_layout"),
                                 app("settings_ui_sounds", "Sounds", "play", "ui_sounds"), app("settings_my_sound", "My sound", "play"), app("settings_sample_games", "Sample games", "game", "demo_games"),
-                                app("ui_home_view", "Home view", "library"), app("ui_haptics", "Haptics", "haptics"), app("ui_motion", "Motion", "motion")),
+                                app("ui_home_view", "Home view", "library"), app("ui_haptics", "Haptics", "haptics"), app("ui_motion", "Motion", "motion"),
+                                app("ui_sounds", "Sounds", "play")),
                         g("ui296_grp_popups", "Pop-ups", app("ui296_pop_ups", "Pop-ups", "layers"), app("ui296_pop_up_place", "Pop-up place", "layers"), app("ui296_pop_up_time", "Pop-up time", "clock"),
                                 app("ui296_pop_up_size", "Pop-up size", "layers"), app("ui296_pop_ups_at_once", "Pop-ups at once", "layers"), app("ui296_pop_up_sound", "Pop-up sound", "sound")),
                         g("ui296_grp_notices", "Notices", app("ui_graphics_driver_notice", "Graphics driver notice", "driver"), app("ui_preparing_graphics_notice", "Preparing graphics notice", "hourglass"),
@@ -158,7 +159,7 @@ public final class SettingsSections {
                         g("ui296_grp_answers", "Answers", app("ui296_questions_and_answers", "Questions and answers", "info"))),
                 sec(t, c, "developer", "defb_sec_developer", "Developer", "build", "defb_line_app_developer", "For adb and the developer view only.",
                         g("defb_grp_testing", "Testing", app("settings_adb_control_debug", "ADB control (debug)", "build", "adb_control"), app("defb_developer_view", "Developer view", "build", "developer_readout"))),
-                sec(t, c, "about", "defb_sec_about", "About", "cherry", null, "The app, the games in it and the people who made it."));
+                sec(t, c, "about", "defb_sec_about", "About", "cherry", "cherry_settings_about_note", "The app, the games in it and the people who made it."));
     }
 
     private static Section sec(BiFunction<String, String, String> t, Console c, String key, String labelRes, String label, String icon, String lineRes, String line, Group... groups) {

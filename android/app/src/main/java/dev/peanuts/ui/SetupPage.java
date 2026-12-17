@@ -386,7 +386,7 @@ final class SetupPage {
         List<View> buttons = new ArrayList<>();
         if (s == Step.WELCOME && wide) page.addView(new View(a), new LinearLayout.LayoutParams(1, 0, 1));
         if (s == Step.DONE && !wide) page.setPadding(0, PUi.dp(a, 14), 0, 0);
-        String over = s == Step.WELCOME ? "Welcome" : s == Step.DONE ? "All set" : place(s);
+        String over = s == Step.WELCOME ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cherry_setup_welcome) : s == Step.DONE ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.defb_setup_done) : place(s);
         LinearLayout head = PUi.row(a);   // Back and the step's number on one line: a short screen keeps its height for the step
         head.setGravity(Gravity.CENTER_VERTICAL);
         if (s != Step.WELCOME && s != Step.DONE) {
@@ -439,11 +439,11 @@ final class SetupPage {
     private static String question(Activity a, Step s) {
         switch (s) {
             case WELCOME: return "Cherry Native";
-            case SWITCH2: return "Add your Switch 2 games";
-            case ACCESS: return "Allow file access";
-            case KEYS: return "Add your keys";
-            case FIRMWARE: return "Add your firmware";
-            case GAMES: return "Where are your games?";
+            case SWITCH2: return dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cherry_setup_switch2_title);
+            case ACCESS: return dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cherry_setup_access_title);
+            case KEYS: return dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cherry_setup_keys_title);
+            case FIRMWARE: return dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cherry_setup_firmware_title);
+            case GAMES: return dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cherry_setup_games_title);
             default: {
                 int n = gamesFound();
                 Library lib = Library.now();
@@ -454,12 +454,12 @@ final class SetupPage {
 
     private static String line(Activity a, Step s, SetupSteps.State st) {
         switch (s) {
-            case WELCOME: return "Your own Switch games, built for this device. Five short steps: your Switch 2 games, then file access, keys, firmware and Switch 1 games. Any of them can wait for later.";
-            case SWITCH2: return "A dump folder (base/, updates/) or a .nup file of your own Switch 2 game. No keys are needed.";
-            case ACCESS: return "The app reads your games and your firmware where you keep them, on this device or an SD card. Android asks for this once.";
-            case KEYS: return "The prod.keys of your own console. The app opens NSP and XCI files with them; they never leave this device.";
-            case FIRMWARE: return "Games take their fonts from it, Miis their parts. The same version as your keys.";
-            case GAMES: return "Every folder with NSP, NSZ, XCI, XCZ, .nup files or dump folders. Add each place you keep games.";
+            case WELCOME: return dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cherry_setup_welcome_note);
+            case SWITCH2: return dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cherry_setup_switch2_note);
+            case ACCESS: return dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cherry_setup_access_note);
+            case KEYS: return dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cherry_setup_keys_note);
+            case FIRMWARE: return dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cherry_setup_firmware_note);
+            case GAMES: return dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cherry_setup_games_note);
             default:
                 return "In " + count(st.gameFolders, "game folder") + (st.addonFolders > 0 ? ", with " + count(st.addonFolders, "update and DLC folder") : "")
                         + ". Anything here can be changed later in Settings.";
@@ -704,14 +704,14 @@ final class SetupPage {
         e.keys = new ArrayList<>();
         switch (s) {
             case WELCOME:
-                e.title = "Welcome"; e.place = "Set up";
+                e.title = dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cherry_setup_welcome); e.place = dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui296_set_up);
                 e.text = "Five steps, about a minute. Everything can be changed later in Settings.";
                 e.rows.add(new CharSequence[] {"Switch 2 games", "Step 1"});
                 e.rows.add(new CharSequence[] {"File access", "Step 2"});
                 e.rows.add(new CharSequence[] {"Keys", "Step 3"});
                 e.rows.add(new CharSequence[] {"Firmware", "Step 4"});
                 e.rows.add(new CharSequence[] {"Switch 1 games", "Step 5"});
-                e.keys.add(new String[] {"A", "Set up"});
+                e.keys.add(new String[] {"A", dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui296_set_up)});
                 break;
             case SWITCH2:
                 e.title = "Switch 2 games"; e.place = place(s);
@@ -744,7 +744,7 @@ final class SetupPage {
                 e.rows.add(new CharSequence[] {"Games found", String.valueOf(gamesFound())});
                 break;
             default:
-                e.title = "All set"; e.place = "Set up";
+                e.title = dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.defb_setup_done); e.place = dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui296_set_up);
                 e.text = "Your games show on Home now. Anything here can be changed later in Settings.";
                 e.rows.add(new CharSequence[] {"Keys", st.keys ? "Added" : "Later"});
                 e.rows.add(new CharSequence[] {"Firmware", st.firmware ? "Added" : "Later"});

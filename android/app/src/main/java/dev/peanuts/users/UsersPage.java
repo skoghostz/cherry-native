@@ -126,7 +126,7 @@ public final class UsersPage {
         UserFace.rowIcon(a, card.getChildAt(0), "user");
         int miis = MiiStore.load(a.getFilesDir()).size();
         card.addView(new PUi.Setting(a, "", dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui_miis), Feel.row(v -> a.startActivity(new Intent().setClassName(a.getPackageName(), "dev.peanuts.mii.MiiActivity"))))
-                .value(miis == 0 ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui296_no_miis_yet_shared_by_every_user) : miis == 1 ? "1 Mii, shared by every user" : miis + " Miis, shared by every user").chevron(a).view);
+                .value(miis == 0 ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui296_no_miis_yet_shared_by_every_user) : miis == 1 ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_userspage_mii) : miis + dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_userspage_miis)).chevron(a).view);
         UserFace.rowIcon(a, card.getChildAt(1), "mii");
         if (below != null) {
             if (below.getParent() instanceof ViewGroup) ((ViewGroup) below.getParent()).removeView(below);
@@ -189,7 +189,7 @@ public final class UsersPage {
         TextView t = PUi.text(a, dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui_add_a_user), 13, R.color.bn_text_2, 600);
         t.setPadding(0, PUi.dp(a, 6), 0, 0);
         c.addView(t, PUi.wrap());
-        c.setOnClickListener(Feel.button(v -> name("Add a user", "", n -> {
+        c.setOnClickListener(Feel.button(v -> name(dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui_add_a_user), "", n -> {
             UsersPort.User u = UsersPort.add(a, n);
             if (u == null) { Toast.makeText(a, dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui_there_are_already) + UsersPort.MAX + " users", Toast.LENGTH_SHORT).show(); return; }
             focused = u.uid;
@@ -214,7 +214,7 @@ public final class UsersPage {
         return savesText(saves(a, u.uid));
     }
 
-    static String savesText(int n) { return n == 0 ? "No saves yet" : n == 1 ? "1 save" : n + " saves"; }
+    static String savesText(int n) { return n == 0 ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.screenshot_saves_none) : n == 1 ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.screenshot_saves_one) : n + dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.screenshot_saves_suffix); }
 
     /**
      * How many games of the library keep a save for this user: their folder of each game's save (UserSaves.of: the game's own save folder for the first user, the
@@ -361,14 +361,14 @@ public final class UsersPage {
     }
 
     private String whoLabel() {
-        if (users.size() < 2) return "Asks when there are two or more users";
-        if (UsersPrefs.whoMode(a) == WhoPlays.ASK) return "Asks when the app opens and before games from shortcuts";
+        if (users.size() < 2) return dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.screenshot_asks_for_users);
+        if (UsersPrefs.whoMode(a) == WhoPlays.ASK) return dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_userspage_asks);
         UsersPort.User d = find(UsersPort.defaultUid(a));
-        return "Don't ask, " + (d != null ? d.name : users.get(0).name) + " plays";
+        return dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_userspage_who) + (d != null ? d.name : users.get(0).name) + dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_userspage_plays);
     }
 
     private void whoPlays() {
-        String[] items = {"Ask when the app opens and before games from shortcuts or frontends", "Don't ask"};   // one setting for both questions (WhoPlays)
+        String[] items = {dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_userspage_ask), dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_userspage_no_ask)};   // one setting for both questions (WhoPlays)
         AlertDialog d = new AlertDialog.Builder(a).setTitle(dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui_who_s_playing))
                 .setSingleChoiceItems(items, UsersPrefs.whoMode(a), (x, w) -> { UsersPrefs.whoMode(a, w); Feel.picked(x); x.dismiss(); refresh(); })
                 .setNegativeButton(dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui_cancel), null).create();

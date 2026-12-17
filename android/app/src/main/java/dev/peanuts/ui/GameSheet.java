@@ -139,12 +139,12 @@ public final class GameSheet {
 
     /** The Build tile's line: what happens now, else what was found or how it is built */
     CharSequence tileLine() {
-        if (title == null) return "Rebuild, import again";
+        if (title == null) return dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamepage_rebuild);
         if (unknown()) return a.getString(R.string.not_supported_yet);
         Library lib = Library.now();
         if (lib != null && lib.building(titleId)) {
             BuildSteps.Now n = BuildSteps.now(a);
-            return n != null && !n.mods ? "Building, " + n.percent + " %" : "Building";
+            return n != null && !n.mods ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamesheet_progress) + n.percent + " %" : dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamesheet_building);
         }
         BuildQueue.Item q = Library.queued(titleId);
         if (q != null) return queuedWords(q);
@@ -152,7 +152,7 @@ public final class GameSheet {
         if (stop != null) return BuildSteps.shortCause(stop.code);
         if (title.status == LibraryScanner.Status.READY) {
             UpdateFound.Found f = found();
-            return f != null ? UpdateFound.what(f, updateName(f)) : "Built";
+            return f != null ? UpdateFound.what(f, updateName(f)) : dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamesheet_built);
         }
         return foundLine();
     }
@@ -160,12 +160,12 @@ public final class GameSheet {
     /** "Not built yet. Update 1.0.3 and 1 DLC found." */
     private String foundLine() {
         List<String> items = new ArrayList<>();
-        if (chosenUpdate != null) items.add("update " + versionWords(chosenUpdate.version));
+        if (chosenUpdate != null) items.add(dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamesheet_update_file) + versionWords(chosenUpdate.version));
         int n = dlcIn();
         if (n > 0) items.add(n == 1 ? "1 DLC" : n + " DLC");
-        if (items.isEmpty()) return "Not built yet";
-        String s = String.join(" and ", items);
-        return "Not built yet. " + Character.toUpperCase(s.charAt(0)) + s.substring(1) + " found.";
+        if (items.isEmpty()) return dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamepage_unbuilt);
+        String s = String.join(dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamesheet_join), items);
+        return dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamesheet_found) + Character.toUpperCase(s.charAt(0)) + s.substring(1) + dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamesheet_found_end);
     }
 
     /** The DLC that go in: the ones found and not left out, and the ones added here */
@@ -197,20 +197,20 @@ public final class GameSheet {
         if (lib == null || lib.building(titleId)) return null;
         Primary p = new Primary();
         boolean needKeys = !PeanutsPrefs.hasKeys(a), needFonts = !PeanutsPrefs.hasFonts(a);
-        if (needKeys) { p.label = "Add keys"; p.line = needFonts ? "Then the firmware, then Build" : "Needed once, before the first build"; p.run = () -> LibrarySettings.pickKeys(a); return p; }
-        if (needFonts) { p.label = "Choose firmware"; p.line = "Needed once, before the first build"; p.run = () -> LibrarySettings.pickFirmwareSource(a); return p; }
+        if (needKeys) { p.label = dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamesheet_add); p.line = needFonts ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamesheet_then) : dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamesheet_needed); p.run = () -> LibrarySettings.pickKeys(a); return p; }
+        if (needFonts) { p.label = dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamesheet_firmware); p.line = dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamesheet_needed); p.run = () -> LibrarySettings.pickFirmwareSource(a); return p; }
         BuildQueue.Item q = Library.queued(titleId);
         boolean toQueue = q != null || BuildPipeline.queueing();
-        p.label = toQueue ? "Add to queue" : "Build";
+        p.label = toQueue ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamesheet_queue) : dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamesheet_build);
         p.run = this::startBuild;
         String why = blocked();
         if (why != null) { p.enabled = false; p.line = why; return p; }
         if (q != null) {
             String place = BuildPipeline.queueNow() == null ? "" : BuildPipeline.queueNow().placeText(q);
-            p.line = "Keeps its place" + (place.isEmpty() ? "" : ", " + place) + ", with the files chosen here";
+            p.line = dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamesheet_keep) + (place.isEmpty() ? "" : ", " + place) + dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamesheet_choice);
         } else {
             String forAll = nupForPrograms();
-            p.line = toQueue ? queueLine() : differs(a, title) ? "Imports the game files again first" : isDirectBuild() ? "Reads your NSP/XCI files directly, no .nup copy"
+            p.line = toQueue ? queueLine() : differs(a, title) ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamesheet_again) : isDirectBuild() ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamesheet_direct)
                     : forAll != null ? "One .nup for all of its games first, " + forAll : estimate().words();
         }
         return p;
@@ -218,12 +218,12 @@ public final class GameSheet {
 
     /** Why Build cannot start, in a few words, null when it can */
     private String blocked() {
-        if (title.base == null) return "No base game found";
-        if (probing != null) return "Reading the update you picked";
-        if (!directMissing().isEmpty()) return "Put the missing NSP/XCI file back first";
-        if (fileGone()) return "Pick the file again first";
-        if (title.home == null) return "Add a game folder first in Settings › Library";
-        if (chosenVersionState() == LibraryScanner.VersionState.UNSUPPORTED) return "Untested game version";
+        if (title.base == null) return dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamesheet_nobase);
+        if (probing != null) return dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamesheet_reading);
+        if (!directMissing().isEmpty()) return dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamesheet_restore);
+        if (fileGone()) return dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamesheet_pick);
+        if (title.home == null) return dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamesheet_folder);
+        if (chosenVersionState() == LibraryScanner.VersionState.UNSUPPORTED) return dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamesheet_version);
         return null;
     }
 
@@ -322,7 +322,7 @@ public final class GameSheet {
             for (BuildQueue.Item w : q.waiting()) before.add(w.name());
         }
         int place = before.size() + 1;
-        String after = before.isEmpty() ? "" : before.size() <= 2 ? ", after " + String.join(" and ", before) : ", after " + before.size() + " other games";
+        String after = before.isEmpty() ? "" : before.size() <= 2 ? ", after " + String.join(dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamesheet_join), before) : ", after " + before.size() + " other games";
         return "Builds " + ordinal(place) + after;
     }
 
@@ -334,7 +334,7 @@ public final class GameSheet {
     private static String queuedWords(BuildQueue.Item i) {
         BuildQueue q = BuildPipeline.queueNow();
         String p = q == null ? "" : q.placeText(i);
-        return p.isEmpty() ? "Queued" : "Queued, " + p;
+        return p.isEmpty() ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamesheet_queued) : dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamesheet_queued_pos) + p;
     }
 
     /** The game's last build, when it stopped (a build with mods is Mods &amp; Cheats'), null otherwise */
@@ -414,8 +414,7 @@ public final class GameSheet {
 
     private void rows() {
         if (title == null) {
-            PUi.add(box, info("These game files are not in your game folders, so the app cannot list them here. Add the folder they are in under "
-                    + "Settings › Library › Folders to build the game again from this page."), 4);   // a dump's Prepare again, when it has one, is upstream's row below
+            PUi.add(box, info(dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamesheet_missing)), 4);   // a dump's Prepare again, when it has one, is upstream's row below
             return;
         }
         if (unknown()) {
@@ -513,7 +512,7 @@ public final class GameSheet {
         if (liveStep == null) return;
         BuildSteps.Now n = BuildSteps.now(a);
         if (n == null || n.mods || !titleId.equalsIgnoreCase(n.titleId)) return;
-        String step = n.stage >= 0 ? BuildSteps.NAMES[n.stage] : "Starting";
+        String step = n.stage >= 0 ? dev.nxnative.android.Tx.display(BuildSteps.NAMES[n.stage]) : dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamesheet_starting);
         String wait = BuildPipeline.goOnOffered(titleId) ? "Paused: the phone is too hot" : null;
         liveStep.setText(wait != null ? wait : step);
         livePct.setText(n.percent + " %");
@@ -526,8 +525,8 @@ public final class GameSheet {
     }
 
     private void stopAsk() {
-        PUi.confirmDanger(a, "Stop the build?", "The build of " + name + " stops. What it made so far is kept, and the next build goes on from there.",
-                "Stop", () -> { Haptics.play(a.getWindow().getDecorView(), Haptics.Word.CLICK); BuildPipeline.cancel(a); });
+        PUi.confirmDanger(a, dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamesheet_stop_prompt), dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamesheet_stop_prefix) + name + dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamesheet_stop_note),
+                dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamesheet_stop), () -> { Haptics.play(a.getWindow().getDecorView(), Haptics.Word.CLICK); BuildPipeline.cancel(a); });
     }
 
     /** This game waits in the queue: its place, the game before it, Remove from queue and Open Builds */
@@ -536,13 +535,13 @@ public final class GameSheet {
         c.addView(PUi.text(a, queuedWords(queued), 16, R.color.bn_text, 700));
         String before = before(queued);
         PUi.add(c, PUi.small(a, (before == null ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui296_it_builds_when_the_games_before_it) : dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui296_it_builds_after) + before + ".")
-                + " The files chosen here go into its build."), 4);
+                + dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamesheet_chosen)), 4);
         String w = BuildPipeline.waitReason();
         if (w != null) PUi.add(c, PUi.small(a, BuildQueue.waitText(w)), 4);
         LinearLayout buttons = PUi.row(a);
         buttons.setGravity(Gravity.CENTER_VERTICAL);
         buttons.addView(PUi.button(a, dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui_remove_from_queue), PUi.Kind.TONAL, Haptics.on(Haptics.Word.TICK, v -> PUi.confirmDanger(a, dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui296_remove_from_the_queue),
-                name + " leaves the build queue and is not built. Its files do not change, and Build adds it again.", "Remove", () -> {
+                name + dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamesheet_leave), dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamepictures_remove), () -> {
                     if (!BuildPipeline.remove(a, queued.id)) Toast.makeText(a, name + " is being built now.", Toast.LENGTH_LONG).show();
                 }))), PUi.wrap());
         LinearLayout.LayoutParams ol = PUi.wrap();
@@ -597,7 +596,7 @@ public final class GameSheet {
         PUi.add(c, buttons, 10);
         PUi.add(box, c, gap());
         explain(c, () -> show(start("setup", "key", what, dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui296_keys_and_firmware_are_added_once_for), null),
-                keys(new String[] {"A", needKeys ? "Add keys" : "Choose firmware"}, new String[] {"B", "Back"})));
+                keys(new String[] {"A", needKeys ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamesheet_add) : dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamesheet_firmware)}, new String[] {"B", "Back"})));
     }
 
     // ---- A built game: what changed since ----
@@ -682,7 +681,7 @@ public final class GameSheet {
     // ---- The game files ----
 
     private void files(long[] without, boolean building) {
-        section("Game files");
+        section(dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamesheet_files));
         boolean wide = GamePage.wide(a);
         LinearLayout row = null;
         if (wide) {
@@ -705,11 +704,11 @@ public final class GameSheet {
         boolean baseGone = b != null && (!b.file.exists() || !directMissing.isEmpty());
         boolean directNew = isDirectBuild();
         String baseName = b == null ? null : b.isDirect() ? directBaseName(b) : b.file.getName();
-        String baseValue = b == null ? "None found" : b.isDirect() ? "Direct NSP/XCI" : b.isDump() ? "Dump folder" : b.isNup() ? ".nup" : versionText(b.version);
-        String kind = b == null ? "" : b.isDirect() ? "Reads your original NSP/XCI files" : b.isDump() ? "Used as it is" : b.isNup() ? "Made from your game files before"
+        String baseValue = b == null ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamesheet_missing_file) : b.isDirect() ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamesheet_raw) : b.isDump() ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamesheet_dump) : b.isNup() ? ".nup" : versionText(b.version);
+        String kind = b == null ? "" : b.isDirect() ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamesheet_original) : b.isDump() ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamesheet_as_is) : b.isNup() ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamesheet_made)
                 : directNew ? "NSP or XCI, read directly" : (dev.peanuts.build.Compressed.kind(b.file).isEmpty() ? "NSP or XCI" : dev.peanuts.build.Compressed.kind(b.file)) + ", imported first";
         String baseLine = b == null ? "" : baseGone ? (directMissing.isEmpty() ? "No longer where it was found" : dev.peanuts.build.NspDirect.missingSummary(directMissing) + " missing") : kind;
-        View base = fileCard(wide, "game", b != null && (b.isDump() || b.isNup()) && b.version > 0 ? "Base " + versionText(b.version) : "Base", wide ? baseValue : (b == null ? "None found" : baseLine),
+        View base = fileCard(wide, "game", b != null && (b.isDump() || b.isNup()) && b.version > 0 ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamesheet_base_version) + versionText(b.version) : dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamesheet_base), wide ? baseValue : (b == null ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamesheet_missing_file) : baseLine),
                 wide ? baseLine : null, baseGone ? R.color.bn_danger : 0, baseName, baseMark, null);
         place(row, list, base, 0);
         explain(base, () -> show(start("base", "game", dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui_base), b == null ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui_no_base_game_found_only_an)
@@ -723,7 +722,7 @@ public final class GameSheet {
         // Update
         boolean updateGone = chosenUpdate != null && !chosenUpdate.file.exists();
         LibraryScanner.Source newest = title.updates.isEmpty() ? null : title.updates.get(0);
-        String upValue = probing != null ? "Reading…" : chosenUpdate == null ? (title.updates.isEmpty() ? "None found" : "None") : versionWords(chosenUpdate.version);
+        String upValue = probing != null ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamesheet_reading_file) : chosenUpdate == null ? (title.updates.isEmpty() ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamesheet_missing_file) : "None") : versionWords(chosenUpdate.version);
         boolean out = chosenUpdate == null && !title.updates.isEmpty();   // left out by the player
         boolean again = updateDiffers(a, title);
         String upLine = probing != null ? probing.getName() : updateGone ? "No longer where it was found"
@@ -731,20 +730,20 @@ public final class GameSheet {
                 : out ? "Left out by you" : chosenUpdate == null ? "" : newest != null && chosenUpdate.version == newest.version ? "The newest found" : "Picked by you";
         View.OnClickListener pick = building ? null : v -> { Haptics.play(v, Haptics.Word.TICK); chooseUpdate(); };
         // a list's row: "Update 1.2.0" over its line, else "Update" over "None found" (as Base and DLC)
-        View up = fileCard(wide, "update", wide || chosenUpdate == null || probing != null ? "Update" : "Update " + upValue,
+        View up = fileCard(wide, "update", wide || chosenUpdate == null || probing != null ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamesheet_update) : dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamesheet_update_v) + upValue,
                 wide ? upValue : probing != null ? "Reading " + upLine : chosenUpdate == null ? (out ? upValue + ". " + upLine : upValue) : upLine, wide ? upLine : null, updateGone && probing == null ? R.color.bn_danger : 0, null,
                 upMark, pick == null ? null : new Object[] {chosenUpdate == null ? "Choose" : "Choose another", pick});
         place(row, list, up, 1);
         explain(up, () -> {
-            if (probing != null) { show(start("update", "update", "Update", "Reading the update you picked: its version decides what the build makes, so Build waits "
+            if (probing != null) { show(start("update", "update", dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamesheet_update), "Reading the update you picked: its version decides what the build makes, so Build waits "
                     + "for it.", probing.getName()), keys(yKey(), new String[] {"B", "Back"})); return; }
             String text = (chosenUpdate == null ? (title.updates.isEmpty() ? "No update was found for this game. The base builds on its own." : "No update goes in, as you chose. Choose has the ones found.")
                     : updateGone ? chosenUpdate.file.getName() + " is no longer where the app found it. Pick it again."
                     : (newest != null && chosenUpdate.version == newest.version ? "The newest update found in your folders." : "The update you picked."))
-                    + (again ? " The game's .nup holds " + (inside(title) == 0 ? "no update" : "update " + versionWords(inside(title))) + " now: " + upLine + "." : "") + (title.supportedBuilds.isEmpty() ? ""
+                    + (again ? " The game's .nup holds " + (inside(title) == 0 ? "no update" : dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamesheet_update_file) + versionWords(inside(title))) + " now: " + upLine + "." : "") + (title.supportedBuilds.isEmpty() ? ""
                     : " This app version builds " + supportedShortText() + "." + (vs == LibraryScanner.VersionState.SUPPORTED_OTHER ? " Its first build is slower: it looks at every shader."
                     : vs == LibraryScanner.VersionState.UNSUPPORTED ? " " + (out ? "Choose" : "Choose another") + " has the others found and No update, or Build anyway below tries this one." : ""));
-            show(start("update", "update", "Update " + upValue, text, chosenUpdate == null ? null : chosenUpdate.file.getName()), keys(building ? null : new String[] {"A", chosenUpdate == null ? "Choose" : "Choose another"},
+            show(start("update", "update", dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamesheet_update_v) + upValue, text, chosenUpdate == null ? null : chosenUpdate.file.getName()), keys(building ? null : new String[] {"A", chosenUpdate == null ? "Choose" : "Choose another"},
                     yKey(), new String[] {"B", "Back"}));
         });
         // DLC
@@ -756,12 +755,12 @@ public final class GameSheet {
         List<File> added = new ArrayList<>();
         for (File f : extraDlc) { boolean known = false; for (LibraryScanner.Source d : title.dlcs) if (d.file.equals(f)) known = true; if (!known) { names.add(f.getName()); added.add(f); } }
         int dlcAll = names.size() + left.size();
-        String dlcValue = dlcAll == 0 ? "None found" : left.isEmpty() ? (dlcAll == 1 ? "1 found" : dlcAll + " found") : names.isEmpty() ? "None of " + dlcAll : names.size() + " of " + dlcAll;
+        String dlcValue = dlcAll == 0 ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamesheet_missing_file) : left.isEmpty() ? (dlcAll == 1 ? "1 found" : dlcAll + " found") : names.isEmpty() ? "None of " + dlcAll : names.size() + " of " + dlcAll;
         String dlcLine = dlcAll == 0 ? "" : names.isEmpty() ? "Left out by you" : String.join(", ", names);
         String dlcAct = found.isEmpty() ? "Add" : "Choose";
         View.OnClickListener add = building ? null : v -> { Haptics.play(v, Haptics.Word.TICK); chooseDlc(); };
         String note = without == null ? null : String.format(Locale.getDefault(), "Built without %,d of its %,d shaders", without[0], without[1]);
-        View dlc = fileCard(wide, "dlc", wide ? "DLC" : "DLC", wide ? dlcValue : (dlcAll == 0 ? "None found" : left.isEmpty() ? dlcLine : dlcValue + ". " + dlcLine), wide ? dlcLine : null, 0, null,
+        View dlc = fileCard(wide, "dlc", wide ? "DLC" : "DLC", wide ? dlcValue : (dlcAll == 0 ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamesheet_missing_file) : left.isEmpty() ? dlcLine : dlcValue + ". " + dlcLine), wide ? dlcLine : null, 0, null,
                 note == null ? null : new Object[] {note, R.color.bn_danger}, add == null ? null : new Object[] {dlcAct, add});
         place(row, list, dlc, 2);
         explain(dlc, () -> show(start("dlc", "dlc", dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui_dlc), (dlcAll == 0 ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui296_no_dlc_was_found_for_this_game) : names.isEmpty() ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui296_no_dlc_goes_in_as_you_chose) : (left.isEmpty() ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui296_found) : dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui296_goes_in)) + String.join(", ", names) + ".")
@@ -857,7 +856,7 @@ public final class GameSheet {
         int at = ups.size();
         for (int i = 0; i < ups.size(); i++) {
             LibraryScanner.Source u = ups.get(i);
-            labels[i] = "Update " + versionWords(u.version) + stateWord(u.version) + "\n" + (u.needsImport() ? u.file.getName() + (title.base != null && u.file.equals(title.base.file) ? ", with the game" : "") : "In the game's .nup");
+            labels[i] = dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamesheet_update_v) + versionWords(u.version) + stateWord(u.version) + "\n" + (u.needsImport() ? u.file.getName() + (title.base != null && u.file.equals(title.base.file) ? ", with the game" : "") : "In the game's .nup");
             if (chosenUpdate != null && chosenUpdate.version == u.version) at = i;
         }
         long base = LibraryScanner.baseVersion(title);
@@ -1017,7 +1016,7 @@ public final class GameSheet {
         tile(destination, "folder");
         list.addView(destination.view);
         explain(destination.view, () -> show(start("destination", "folder", dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui_destination), dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui296_where_the_build_goes_its_nup_and)
-                + "folder; Add folder there adds another.", dest), keys(building ? null : new String[] {"A", "Change"}, yKey(), new String[] {"B", "Back"})));
+                + dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamesheet_destination), dest), keys(building ? null : new String[] {"A", "Change"}, yKey(), new String[] {"B", "Back"})));
         View kitRow = KitsUi.sheetRow(a, titleId, title.name, title.packDir);   // the game's build kit and What's new (dev.peanuts.build.Kits)
         if (kitRow != null) list.addView(kitRow);
         // Space
@@ -1144,10 +1143,10 @@ public final class GameSheet {
         boolean any = unsupported && !building && probing == null || nupBase || PackImportUi.offered(title);
         if (!any) return;
         section("More ways");
-        if (unsupported && !building && probing == null && title.status != LibraryScanner.Status.READY) quietWay("Build anyway", "The game may not start, may crash or may draw parts wrongly. Asks "
+        if (unsupported && !building && probing == null && title.status != LibraryScanner.Status.READY) quietWay(dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamesheet_untested), "The game may not start, may crash or may draw parts wrongly. Asks "
                 + "first. Your game files and saves stay as they are.", v -> startBuild(), "build");
         if (nupBase) {
-            View again = quietWay("Import again…", "Makes the .nup again from your game files, with the update and DLC chosen above. Asks first, and says what it deletes and keeps.",
+            View again = quietWay(dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamesheet_reimport), "Makes the .nup again from your game files, with the update and DLC chosen above. Asks first, and says what it deletes and keeps.",
                     v -> importAgain(a, Library.now(), title, companion, this::refresh), "pack-in");
             again.setEnabled(!building);
         }
@@ -1202,13 +1201,13 @@ public final class GameSheet {
     void explainPrimary() {
         Primary p = primary();
         if (p == null || title == null) return;
-        BottomScreen.Explain e = start("primary", "build", p.label, p.enabled ? (p.label.equals("Build") || p.label.equals("Add to queue")
+        BottomScreen.Explain e = start("primary", "build", p.label, p.enabled ? (p.label.equals(dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamesheet_build)) || p.label.equals(dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamesheet_queue))
                 ? (isDirectBuild() ? "Reads your NSP/XCI files directly (no .nup copy), then builds the game. Keep the original files where they are. "
                         + "It goes on in the background and with the screens off."
                         : "Makes one .nup file from these files, then the game. It goes on in the background and with the screens off.") : p.line) : p.line, null);
         e.rows = new ArrayList<>();
-        if (title.base != null) e.rows.add(new CharSequence[] {"Base", title.base.isDirect() ? "Direct NSP/XCI" : title.base.isDump() ? "Dump folder" : title.base.isNup() ? ".nup" : versionText(title.base.version)});
-        if (chosenUpdate != null) e.rows.add(new CharSequence[] {"Update", versionWords(chosenUpdate.version)});
+        if (title.base != null) e.rows.add(new CharSequence[] {dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamesheet_base), title.base.isDirect() ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamesheet_raw) : title.base.isDump() ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamesheet_dump) : title.base.isNup() ? ".nup" : versionText(title.base.version)});
+        if (chosenUpdate != null) e.rows.add(new CharSequence[] {dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamesheet_update), versionWords(chosenUpdate.version)});
         int dlcs = dlcIn();
         if (dlcs > 0) e.rows.add(new CharSequence[] {"DLC", dlcs == 1 ? "1" : String.valueOf(dlcs)});
         if (companion != null) e.rows.add(new CharSequence[] {"Companion", installCompanion ? "Installs after the build" : "Not installed"});
@@ -1218,15 +1217,15 @@ public final class GameSheet {
 
     private void explainLive() {
         BuildSteps.Now n = BuildSteps.now(a);
-        String step = n == null || n.stage < 0 ? "Starting" : BuildSteps.NAMES[n.stage];
-        BottomScreen.Explain e = start("live", "build", "Building", step + ". It goes on with the screens off and when you leave the app. Stop keeps what it made so far.", null);
+        String step = n == null || n.stage < 0 ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamesheet_starting) : dev.nxnative.android.Tx.display(BuildSteps.NAMES[n.stage]);
+        BottomScreen.Explain e = start("live", "build", dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamesheet_building), step + ". It goes on with the screens off and when you leave the app. Stop keeps what it made so far.", null);
         if (n != null) {
             e.rows = new ArrayList<>();
             e.rows.add(new CharSequence[] {"Done", n.percent + " %"});
             String left = BuildTime.leftWords(n.left);
             if (!left.isEmpty()) e.rows.add(new CharSequence[] {"Left", left.replace(" left", "")});
         }
-        show(e, keys(new String[] {"A", "Stop"}, new String[] {"B", "Back"}));
+        show(e, keys(new String[] {"A", dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamesheet_stop)}, new String[] {"B", "Back"}));
     }
 
     private String[] yKey() {
@@ -1450,7 +1449,7 @@ public final class GameSheet {
             PUi.confirmDanger(a, "Build anyway?", "Version " + versionText(chosenUpdate != null ? chosenUpdate.version : LibraryScanner.baseVersion(title))
                             + " is untested. This app version supports " + supportedShortText() + ". The build goes on without that check, so the game may not start, "
                             + "may crash or may draw parts wrongly, and its first build is slower because it looks at every shader. Your game files and saves do not change.",
-                    "Build anyway", () -> doStartBuild(true));
+                    dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamesheet_untested), () -> doStartBuild(true));
         } else doStartBuild(false);
     }
 

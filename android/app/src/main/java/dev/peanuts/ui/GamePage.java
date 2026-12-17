@@ -1169,32 +1169,32 @@ public final class GamePage {
                 case GameAreas.AMIIBO:
                     return dev.peanuts.amiibo.AmiiboPage.tileLine(a, f.titleId);
                 case GameAreas.SAVES:
-                    return f.savesLine != null ? f.savesLine : "Back up, restore and import";
+                    return f.savesLine != null ? f.savesLine : dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamepage_saves);
                 case GameAreas.OPTIONS: {
                     int on = 0;
                     Map<String, List<View>> gs = rows.get(GameAreas.OPTIONS);
                     if (gs != null) for (List<View> l : gs.values()) for (View r : l) { String t = SettingsPage.title(r); if (t != null && Boolean.TRUE.equals(switches.get(t))) on++; }
-                    return GameAreas.line(sv("Game language"), on == 0 ? null : on + (on == 1 ? " switch on" : " switches on"));
+                    return GameAreas.line(sv("Game language"), on == 0 ? null : on + (on == 1 ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamepage_enabled) : dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamepage_enabled_many)));
                 }
                 case GameAreas.CONTROLS: {
                     String map = values.get("Button mapping");
-                    return GameAreas.line(switches.containsKey("Rumble") ? (switches.get("Rumble") ? "Rumble on" : "Rumble off") : null,
-                            map == null ? null : map.startsWith("As in Settings") ? "buttons as in Settings" : "own buttons");
+                    return GameAreas.line(switches.containsKey("Rumble") ? (switches.get("Rumble") ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamepage_rumble_on) : dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamepage_rumble_off)) : null,
+                            map == null ? null : map.startsWith("As in Settings") ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamepage_buttons) : dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamepage_mapping));
                 }
                 case GameAreas.COMPANION:
                     return sv("Companion");
                 case GameAreas.BUILD:
-                    return f.sheet != null ? f.sheet.tileLine() : f.built ? "Rebuild, import again" : "Not built yet";
+                    return f.sheet != null ? f.sheet.tileLine() : f.built ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamepage_rebuild) : dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamepage_unbuilt);
                 case GameAreas.FILES:
-                    return f.scanned ? "Import pack, home screen shortcut" : "Pack, folders and shortcut";
+                    return f.scanned ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamepage_import) : dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamepage_files);
                 case GameAreas.HELP:
-                    return f.scanned ? "Build log and title ID" : "Share log, title ID and folders";
+                    return f.scanned ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamepage_buildlog) : dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamepage_help);
                 case GameAreas.ADVANCED: {   // Advanced switches' line says how many are set ("3 set"; none: "Search every switch; ...")
                     String v = values.getOrDefault("Advanced switches", "");
                     int i = 0;
                     while (i < v.length() && Character.isDigit(v.charAt(i))) i++;
                     String n = v.substring(0, i);
-                    return !n.isEmpty() && v.startsWith(n + " set") ? n + (n.equals("1") ? " switch set" : " switches set") + ". For testing" : "For testing. Every switch at Auto";
+                    return !n.isEmpty() && v.startsWith(n + " set") ? n + (n.equals("1") ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamepage_single) : dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamepage_multi)) + dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamepage_testing) : dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cn_gamepage_test);
                 }
                 default:
                     return null;
