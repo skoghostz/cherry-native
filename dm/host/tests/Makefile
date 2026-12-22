@@ -153,6 +153,7 @@ run: $(B)/t_oodle_stream $(B)/t_language $(B)/t_motion $(B)/t_heap_size $(B)/t_t
 	$(B)/t_android_subslot
 	$(B)/t_android_prepass
 	$(B)/t_android_tlsig
+	$(B)/t_android_tess
 	$(B)/t_android_gbar
 	$(B)/t_android_memu
 	$(B)/t_android_memu_occ
@@ -566,6 +567,10 @@ $(B)/t_android_input: t_android_input.c ../android/input_map.c ../android/input_
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_input.c
 # The Android Vulkan replay's shader library reader and binding walker (dm/gfx/vk_android/vka_shlib.c, vka_bind.c) with the vendored zstd decoder, the older ABIs it plays (vka_abi_compat.h) and the write log's formats (vka_gml.h); DM_VK_SHLIB=<dmsh_vk.lib> adds the real library
 VKA = ../../gfx/vk_android
+# The domain, spacing and winding of an NVN2 patch draw (vka_tess.h; vka_draw.c key_tess)
+$(B)/t_android_tess: t_android_tess.c $(VKA)/vka_tess.h | $(B)
+	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_tess.c
+run: $(B)/t_android_tess
 $(B)/zstddeclib.o: ../../third_party/zstd/zstddeclib.c | $(B)
 	$(CLANG) -O2 -w -c -o $@ $<
 $(B)/t_android_shlib: t_android_shlib.c ../../gfx/nvn/nvn_push.h $(VKA)/vka_shlib.c $(VKA)/vka_shlib.h $(VKA)/vka_bind.c $(VKA)/vka_bind.h $(VKA)/vka_abi_compat.h $(VKA)/vka_gml.h $(VKA)/vka_mixed_binding.h ../../gfx/nvn/dmsh_abi_vk.h ../../gfx/nvn/dmsh_abi.h ../../gfx/nvn/dmsh_chain_vk.h $(B)/zstddeclib.o | $(B)

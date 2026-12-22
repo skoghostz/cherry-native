@@ -993,6 +993,14 @@ The replay on Metal (`dm/gfx/nvn/nvn_mtl.m`) and the Vulkan and OpenGL layers. E
 - **Check:** `t_rast_discard` passes 19 GPU checks under Metal validation, including a 4,096-vertex storage producer followed by a primitive barrier and a vertex consumer in the same submission.
 - **Found on:** [Xenoblade Chronicles 3](../../dm/games/010074F013262000/README.md#files-and-shaders); `boot24barrier` removes the exploding meshes.
 
+### A patch draw's domain is read from the wrong stage (Android)
+
+- **Symptom:** (Android) half of every ground patch is missing, seen as large holes in the ground.
+- **Cause:** the domain, spacing and winding of an NVN2 patch draw come from the control section of its evaluation program. It was looked up at the stage's fixed place in the program (4). A game may list its stages in another order; then the section of another stage was read and the patch got the wrong domain.
+- **Fix:** `stage_ctl` in `vka_draw.c` looks for the program's stage whose key is the bound module's, and takes the fixed place only when none fits.
+- **Check:** `t_android_tess` covers the reading of the sections (`vka_tess.h`). The lookup itself has no unit test; it was checked in the game with and without the change.
+- **Found on:** [The Witcher 3](../../dm/games/040012F028BC2000/README.md): the castle courtyard (Turnip v27.0.0-R3).
+
 ### Ordering barriers before a draw that writes
 
 - **Symptom:** a character's mesh stretched for one frame into a long wedge or sheet that reaches another character, and other characters missing in that frame; intermittent (about one frame in a hundred near a group of characters). A pass dump shows `barrier bits 0x1 (render pass open)` before vertex-only draws (`fs=-`, `discard=1`) that bind a storage buffer `rw` which the draws before them read `ro`.

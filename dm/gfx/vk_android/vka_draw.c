@@ -1151,12 +1151,18 @@ static void key_topology(vka_gkey *k, VkPrimitiveTopology t, const vka_dstate *d
     k->topo = (uint8_t)topo_class(t);
     k->patch_cp = k->topo == VK_PRIMITIVE_TOPOLOGY_PATCH_LIST ? (uint8_t)d->patch_size : 0;
 }
+// The control section of the stage shader s has in program p. A program lists its shaders in any order (nvnProgramSetShaders), so the stage is found by its key; the shader at
+// place st otherwise. The Witcher 3's tessellated programs have no evaluation shader at place 4: read by place, its terrain kept triangles and half of every patch was missing
+static const uint8_t *stage_ctl(const prog_t *p, unsigned st, const vka_shader *s, uint32_t *size) {
+    uint8_t k[8]; for (unsigned i = 0; i < p->nstage && i < 6; i++) if (prog_key(p, i, k) && vka_shlib_key(k) == s->key) return nvn_prog_ctl(p, i, size);
+    return nvn_prog_ctl(p, st, size);
+}
 // NVN2: the domain, spacing and winding of a patch draw, from the control sections of its evaluation and control programs (vka_tess.h). DM_VK_TESS_MODES=0: the module's own.
 // Two kinds of ELDEN RING programs whose sections name no domain write quad levels: the soft particles of the fog walls and the ribbons of the Guidance of Grace
 static void key_tess(vka_gkey *k, const vka_dstate *d, vka_shader *const sh[]) {
     if (!k->patch_cp || !sh[3] || !sh[4] || !vka_nvn2() || !VKA_ENV("DM_VK_TESS_MODES", 1)) return;
     if (d->bst[4]) {
-        uint32_t dn = 0, hn = 0; const uint8_t *dc = nvn_prog_ctl(d->bst[4], 4, &dn), *hc = d->bst[3] ? nvn_prog_ctl(d->bst[3], 3, &hn) : NULL;
+        uint32_t dn = 0, hn = 0; const uint8_t *dc = stage_ctl(d->bst[4], 4, sh[4], &dn), *hc = d->bst[3] ? stage_ctl(d->bst[3], 3, sh[3], &hn) : NULL;
         k->tess_mode = (uint8_t)vka_tess_mode(vka_tess_decl(dc, dn), vka_tess_decl(hc, hn));
     }
     if (!k->tess_mode && er_game()) {
