@@ -699,6 +699,7 @@ DM_VK_INSTANCE	advanced	Performance	Instanced draws		toggle			game		Game setting
 DM_VK_INSTANCE_FAST	developer	Diagnostics			text			both							
 DM_VK_KGSL_FILTER	developer	Graphics			text			both							
 DM_VK_KGSL_PERF	developer	Diagnostics			text			both							
+DM_VK_KGSL_PRIO	developer	Graphics			text		0 (the kernel's choice)	both							
 DM_VK_KILL_DEMOTE	developer	Graphics			text			both							
 DM_VK_LAYER	advanced	Graphics	Shaders while playing		toggle			game		Game settings > Shaders while playing					
 DM_VK_LAYER_DIR	internal	Graphics			text			both						set by the launcher	

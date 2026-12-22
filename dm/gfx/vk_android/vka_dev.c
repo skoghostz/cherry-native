@@ -380,6 +380,7 @@ static int init_once(void) {
     static VkDeviceQueueCreateInfo qci = {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, .queueCount = 1, .pQueuePriorities = &prio};
     qci.queueFamilyIndex = V.qf;
     g_dci = (VkDeviceCreateInfo){VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &f2, .queueCreateInfoCount = 1, .pQueueCreateInfos = &qci, .enabledExtensionCount = ndext, .ppEnabledExtensionNames = dext};
+    V.driver_id = (int)pdr0.driverID;   // (vka_kgsl_before reads it)
     void vka_kgsl_before(int has_ext), vka_kgsl_after(int has_hint); vka_kgsl_before(x_ph);   // the kernel contexts the device's queue gets (the KGSL floor below)
     const VkAllocationCallbacks *vka_hostmem_device_callbacks(int driver_id);   // vka_hostmem.c: the arena on Qualcomm's driver (DM_VK_HOSTMEM_ARENA)
     if ((r = vk.vkCreateDevice(V.pd, &g_dci, vka_hostmem_device_callbacks((int)pdr0.driverID), &V.dev))) { VRED("vkCreateDevice %d", r); return 0; }
@@ -1625,18 +1626,31 @@ struct kg_sym { uint32_t name; uint8_t info, other; uint16_t shndx; uint64_t val
 extern int dl_iterate_phdr(int (*)(struct kg_info *, size_t, void *), void *);
 struct kgsl_dcc { unsigned int flags, id; };
 #define KGSL_IOCTL_DRAWCTXT_CREATE _IOWR(0x09, 0x13, struct kgsl_dcc)
-enum { KGSL_CONTEXT_PWR_CONSTRAINT = 0x800, KG_MARK = 1024 };
+enum { KGSL_CONTEXT_PWR_CONSTRAINT = 0x800, KGSL_CONTEXT_PRIORITY = 0xf000, KG_MARK = 1024 };
 static _Atomic int g_floor_cur;   // (defined below)
 static int (*g_kf_ioctl)(int, int, ...);
 static uintptr_t g_kf_mark[KG_MARK]; static int g_kf_nmark = -1, g_kf_libs;
-static _Atomic unsigned g_kf_added, g_kf_ctx, g_kf_drop;
+static _Atomic unsigned g_kf_added, g_kf_ctx, g_kf_drop, g_kf_prio;
+static int g_kg_tried;   // the clock floor goes through the kernel contexts
 static int kg_is_dev(int fd) { char p[40], to[24]; snprintf(p, sizeof p, "/proc/self/fd/%d", fd); ssize_t n = readlink(p, to, sizeof to - 1); return n > 12 && !strncmp(to, "/dev/kgsl-3d", 12); }
 static int kg_ours(unsigned id) { for (int k = 0; k < g_kg_n; k++) if (g_kg[k].id == id) return 1; return 0; }
 static int kg_ioctl(int fd, int req, ...) {
     va_list ap; va_start(ap, req); void *arg = va_arg(ap, void *); va_end(ap);
     if ((unsigned)req == (unsigned)KGSL_IOCTL_DRAWCTXT_CREATE && arg && kg_is_dev(fd)) {
         struct kgsl_dcc *c = arg; atomic_fetch_add(&g_kf_ctx, 1);
-        if (!(c->flags & KGSL_CONTEXT_PWR_CONSTRAINT)) { c->flags |= KGSL_CONTEXT_PWR_CONSTRAINT; atomic_fetch_add(&g_kf_added, 1); }
+        if (g_kg_tried && !(c->flags & KGSL_CONTEXT_PWR_CONSTRAINT)) { c->flags |= KGSL_CONTEXT_PWR_CONSTRAINT; atomic_fetch_add(&g_kf_added, 1); }
+        // A driver that names no priority (Turnip) gets 8 of 0-15 from the kernel, and Android's own drawing (SurfaceFlinger: a screenshot, a recording, an overlay it blends) runs above it: the
+        // kernel stops the game's work half way and goes on later. DM_VK_KGSL_PRIO names a priority (restart; 1 the highest; 0, the default, leaves the kernel's choice). It is off by
+        // default because of what was measured on an Adreno 830 (AYN Odin 3, Android 15). Turnip v27.0.0-R3: 1 stopped the GPU writes to addresses nothing is mapped at in Ocarina of Time
+        // (a leaf flashed white 30 times in 6.2 minutes of screen recording at 0, never in 8.3 minutes at 1). Turnip v27.0.0-R4: one start each at 0, 4 and 1 showed no such write, so 1 is
+        // not shown to be needed there, and Kirby Air Riders showed single bright frames at 1 while a screen recording ran, none at 0 or 4
+        unsigned prio = c->flags & KGSL_CONTEXT_PRIORITY ? 0 : (unsigned)VKA_ENV("DM_VK_KGSL_PRIO", 0);
+        if (prio && prio < 16) {
+            unsigned was = c->flags; c->flags |= prio << 12;
+            if (!g_kf_ioctl(fd, req, arg)) { atomic_store(&g_kf_prio, prio); return 0; }
+            if (errno == EINTR || errno == EAGAIN) { c->flags = was; return -1; }   // (the driver asks again)
+            c->flags = was;   // this kernel does not take it: as the driver asked
+        }
     } else if ((unsigned)req == (unsigned)KGSL_IOCTL_SETPROPERTY && arg && atomic_load(&g_floor_cur) > 0) {
         const struct kgsl_gp *g = arg; const struct kgsl_dc *c = g->value;
         if (g->type == 0x12 && c && g->sizebytes >= sizeof *c && kg_ours(c->context_id) && kg_is_dev(fd)) {   // KGSL_PROP_PWR_CONSTRAINT on the queue's context
@@ -1682,14 +1696,15 @@ static void kg_filter(void) {
     if (!g_kf_ioctl) g_kf_ioctl = (int (*)(int, int, ...))dlsym(RTLD_DEFAULT, "ioctl");
     if (g_kf_ioctl) dl_iterate_phdr(kg_filter_cb, NULL);
 }
-static uint8_t g_kg_was[KG_FDS][KG_IDS / 8]; static int g_kg_wasfd[KG_FDS], g_kg_wasn, g_kg_tried;
+static uint8_t g_kg_was[KG_FDS][KG_IDS / 8]; static int g_kg_wasfd[KG_FDS], g_kg_wasn;
 void vka_kgsl_before(int has_ext) {   // (not with the queue hint's extension: its driver's contexts are left alone)
     g_kg_tried = !has_ext && VKA_ENV("DM_VK_GPU_FLOOR_KGSL", 1) != 0;
+    if (!has_ext || V.driver_id == VK_DRIVER_ID_MESA_TURNIP) kg_filter();   // (without the floor too: the context's priority, DM_VK_KGSL_PRIO)
     if (!g_kg_tried) return;
-    kg_filter();
     kg_scan(0); g_kg_wasn = g_kg_nfd; memcpy(g_kg_wasfd, g_kg_fd, sizeof g_kg_fd); memcpy(g_kg_was, g_kg_own, sizeof g_kg_own);
 }
 void vka_kgsl_after(int has_hint) {
+    if (atomic_load(&g_kf_prio)) VLOGQ(dev, "the driver's kernel context runs at priority %u (DM_VK_KGSL_PRIO; 0: the kernel's choice)", atomic_load(&g_kf_prio));
     if (has_hint) return;   // the queue hint does it
     if (!g_kg_tried) { VLOGQ(dev, "GPU clock floor through KGSL: off (DM_VK_GPU_FLOOR_KGSL=0, or the queue hint's extension without its feature)"); return; }
     kg_scan(0);
