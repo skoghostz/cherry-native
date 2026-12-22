@@ -969,6 +969,7 @@ One line per symptom in the [subsystem references](../reference/): what you see 
 - A mipmapped sampler with a higher minimum than maximum can sample the wrong mip or be refused by Vulkan. → [Inverted sampler LOD range selects the wrong mip](../reference/rendering.md#inverted-sampler-lod-range-selects-the-wrong-mip)
 - while the image cache prunes, the kernel's GPU log fills with KGSL `GPU PAGE FAULT` lines, `(read translation fault)`, each with a `premature free` line naming a freed range (on Ocarina of Time mostly 10.5 MiB). No red line in the game's log, and the game plays on. Ocarina of Time on the Odin 3 at `DM_VK_IMG_LIMIT_MB=512`: about 200 a 100 s run on Qualcomm's driver and on Turnip. → [Evicted images' pool slots kept their destroyed views (Android)](../reference/rendering.md#evicted-images-pool-slots-kept-their-destroyed-views-android)
 - UCHE translation read faults and a GPU hang after an area change under image cache pressure. → [Evicted images still referenced by texture pool slots (Turnip)](../reference/rendering.md#evicted-images-still-referenced-by-texture-pool-slots-turnip)
+- (Android, Vulkan) hair is drawn as solid sheets instead of strands. Foliage cut out the same way becomes solid cards. → [Depth EQUAL as the game asks (`depth_eq_relax`)](../reference/rendering.md#depth-equal-as-the-game-asks-depth_eq_relax)
 
 ## Shaders
 

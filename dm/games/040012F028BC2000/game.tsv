@@ -24,3 +24,12 @@ sys_resource	0x4000000
 shader_groups	/content/=content /bin/=bin /dlc/=dlc /.nrr/=nrr /nro/=nro
 shader_note	REDengine 3 NVN2 material and static shaders, and loose binaries
 depth_mode	zero
+# Its dynamic resolution takes the frame's GPU time as the difference of two timestamp reports of one submission; without this both read the same time and the scene stays at full size
+gpu_timestamps	segment
+# Hair is drawn in three passes: 74f520d8f47c58a8 writes depth where its opacity is at least 0.33, 5de1456cb874143c colours those pixels with depth EQUAL, aa912613e8f3f3ca
+# blends the soft ends in front. Drawn as GEQUAL (DM_VK_DEPTH_EQ_RELAX's default) the second pass filled the clear parts too: solid blocks of hair over the faces
+depth_eq_relax	0
+# Its DLSS runs on the stand-in upscaler. GSR 2 covers floors, walls and ceilings with a one-pixel dot pattern for single frames when the view moves a little; FSR 3 does not
+dlss_standin	1
+# Measured on a phone: README.md "On a phone"
+recommend	any	upscaler=fsr3

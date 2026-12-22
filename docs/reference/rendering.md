@@ -2012,3 +2012,11 @@ The slot is freed by the waiter when the compile finished in time, else by the c
 - **Fix:** on Turnip with null descriptors, clear previously populated sampled slots that lose their backing (`DM_VK_POOL_CLEAR_NULL`). Prune during submission preparation, rewrite the pool, then retire the images after outstanding fences including the recording and reservations through that rewrite (`DM_VK_PRUNE_ORDERED`). Both default on there. Ordered pruning requires clearing.
 - **Found on:** [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md) on Linux, Adreno 740.
 - **Ported:** 2026-12-19, both engines, from banana-native #1008.
+
+### Depth EQUAL as the game asks (`depth_eq_relax`)
+
+- **Symptom:** (Android, Vulkan) hair is drawn as solid sheets instead of strands. Foliage cut out the same way becomes solid cards.
+- **Cause:** the game cuts the hair out in an earlier depth pass only. The colour pass has no cut-out of its own and tests depth EQUAL against it. `DM_VK_DEPTH_EQ_RELAX` draws EQUAL as LEQUAL / GEQUAL by default, a workaround made for the RE Engine, where the two passes' depths differ by a few ulps; so the whole sheet passed.
+- **Fix:** the profile key `depth_eq_relax` is the switch's default for that game: `0` tests EQUAL as the game asks. Without the key it stays `1`. A value in the environment or `env.txt` wins.
+- **Check for another game:** set `DM_VK_DEPTH_EQ_RELAX` live to 0 and back to 1 in front of hair or foliage. If parts of objects go missing or black at 0, the game needs 1.
+- **Found on:** [The Witcher 3](../../dm/games/040012F028BC2000/README.md): the first room and the castle courtyard (Turnip v27.0.0-R3).

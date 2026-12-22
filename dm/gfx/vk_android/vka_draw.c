@@ -3724,7 +3724,7 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
           int rev = d->ds.df == NVN_DEPTH_FUNC_GREATER || d->ds.df == NVN_DEPTH_FUNC_GEQUAL;
           if (k < 0) { k = (int)(nd++ % 32); dir[k].im = zi; }
           dir[k].rev = rev; }
-      int mode = VKA_ENV("DM_VK_DEPTH_EQ_RELAX", 1);
+      int mode = VKA_ENV("DM_VK_DEPTH_EQ_RELAX", DM_GAME_DEPTH_EQ_RELAX);   // (the profile's depth_eq_relax, 1 without one)
       if (dfv == NVN_DEPTH_FUNC_EQUAL && mode) {
           int rev = mode == 3 ? 1 : mode == 2 ? 0 : k >= 0 ? dir[k].rev : 1;
           dfv = rev ? NVN_DEPTH_FUNC_GEQUAL : NVN_DEPTH_FUNC_LEQUAL;

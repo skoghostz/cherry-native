@@ -18,6 +18,14 @@ Reusing render-target descriptors on their shared heaps reduced visible hitches 
 
 On the same Apple M6 Mac mini (Kaer Morhen bedroom idle, frames 2,700–3,000, shader chain `50a00f7ea020`), eliminating the 19.165 ms/frame synchronous `WS_MDI` drain on indexed tessellation (`dm_tess_idx`), specializing `dm_sparse_off` (`DMSH_SPARSE_OFF_FC = 219`, >2× speedup on lighting shader `9d12b8f75054a4a2_b`), dynamic `g_vp_backing` growth, and deferring mid-pass CPU-clean `OP_COPY_B2B` constant updates through `g_ubd` raised delivered frame rate from 36.1 fps (frame mean 27.7 ms, p50 27.36 ms, p95 36.77 ms; GPU p50 25.82 ms; `@sub_wall_ms` p50 24.31 ms; internal DRS 1644×924–1696×952) to 42.7–42.8 fps (frame mean 23.35–23.40 ms, p50 23.61–23.74 ms, p95 26.46–26.57 ms; GPU p50 23.33–23.55 ms; `@sub_wall_ms` p50 5.92 ms; `WS_MDI` 0.000 ms/frame) while dynamic resolution scaled higher (`1696×952`–`1920×1080`, `1868×1048` steady). Mid-pass `OP_COPY_B2B` deferral cut `passes broken by copies / buffer updates` from 4,800 to 900 per 300 frames (16 → 3/frame), attachment load/store by 206 MB/frame (835/783 → 728/684 MB), and `DM_NVN_GPUPROF` encoder time from 21.35 to 19.24 ms/frame.
 
+## On a phone
+
+Checked 2026-12-21 on an AYN Odin 3 (Snapdragon 8 Elite, 16 GB, Android 15, Turnip v27.0.0-R3): the introduction, the bedroom, the balcony and the castle courtyard. The picture was compared with videos of the same scenes, not with a console; one player also played about 10 minutes in White Orchard and saw a couple of short white flashes on characters, cause not known. Open: seen once, 17 minutes after the start, in a larger test build with other changes too, one frame of 17.4 s and then 7 to 9 fps until the game was closed, with about 800 textures uploaded again every frame; the cause is not known. Not checked: later areas. On the Qualcomm driver (Adreno 830) the graphics chip hangs when the courtyard save starts to draw, with these changes (2 of 2 starts) and without them (1 of 1).
+
+- The game picks its own picture size from the GPU's time (`gpu_timestamps segment`) and stays at 960x540 on this phone, shown at 1080p by the upscaler.
+- `depth_eq_relax 0`: hair is drawn in three passes, and the second must test EQUAL ([Depth EQUAL as the game asks](../../../docs/reference/rendering.md#depth-equal-as-the-game-asks-depth_eq_relax)).
+- `dlss_standin 1` with FSR 3 recommended: GSR 2 covered floors, walls and ceilings with a one-pixel dot pattern for single frames whenever the view moved a little, seen as flicker indoors.
+
 ## Found on this game
 
 - Resolved. The game reads its startup options at `bin/commandline.txt`. See [REDengine 3 startup options at the RomFS root](../../../docs/reference/packing.md#redengine-3-startup-options-at-the-romfs-root).

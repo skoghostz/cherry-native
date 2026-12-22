@@ -106,7 +106,7 @@ These left the experimental list: the developer or a player ran them on an Andro
 |---|---|---|---|---|
 | Resident Evil 4 | `0400569027BF4000` | v131072 | Runs, gameplay reached. The scene is still far too dark and some GPUs stop on a hang | the developer, [DrMarte-67](https://github.com/DrMarte-67) |
 | ELDEN RING Tarnished Edition | `0400F5802371E000` | v0 (1.0.1) | Tested on a Snapdragon phone. Has its own settings page, from Elden Native | the developer |
-| The Witcher 3: Wild Hunt — Nintendo Switch 2 Edition | `040012F028BC2000` | v0 (5.01) | Runs, gameplay reached (about 10 fps). HUD, text and minimap are right; lighting is wrong (black and white scene) | the developer |
+| The Witcher 3: Wild Hunt — Nintendo Switch 2 Edition | `040012F028BC2000` | v0 (5.01) | Runs, gameplay reached. Picture right in the introduction, Kaer Morhen and White Orchard, about 20 to 30 fps on a Snapdragon 8 Elite (Turnip; the Qualcomm driver hangs). A couple of short white flashes on characters remain | the developer |
 | Xenoblade Chronicles: Definitive Edition – Nintendo Switch 2 Edition | `0400FF500E34A001` | v0 (2.0.0) | Crashed at start on 349. Fixed in 351, waiting for a new test | [halasik3](https://github.com/halasik3) |
 | PRAGMATA | `0400C76024710000` | v196608 | Crashed at start on 349. Fixed in 351, waiting for a new test | [xxxnas](https://github.com/xxxnas), [dazziboo-ctrl](https://github.com/dazziboo-ctrl), [viva-dany-lgtm](https://github.com/viva-dany-lgtm) |
 | Stellar Blade Complete Edition | `0400341027E14000` | v0 (1.0.0) | Crashed at start on 349. The 351 memory fix may help, not confirmed | [dazziboo-ctrl](https://github.com/dazziboo-ctrl) |
@@ -376,12 +376,11 @@ These games are in the APK, but we have no report of them starting on Android ye
 
 The app tells you if your dump is another version.
 
-## Help wanted: RE Engine games and The Witcher 3
+## Help wanted: RE Engine games
 
-Resident Evil 4 (and probably other Capcom games on the RE Engine) and The Witcher 3 start and reach gameplay, but their picture is still wrong and **we have not solved it**. If you know Vulkan, NVN or these engines, please take a look:
+Resident Evil 4 (and probably other Capcom games on the RE Engine) starts and reaches gameplay, but its picture is still wrong and **we have not solved it**. If you know Vulkan, NVN or this engine, please take a look:
 
 - **Resident Evil 4:** the scene is almost black. The G-buffer's albedo is mostly black, and the material block its shaders point to is never filled: it reads zeros. It depends on the view: facing one way the albedo is right. Indirect culling and the pipelines were ruled out.
-- **The Witcher 3:** HUD, text and minimap are right, but the 3D scene is only black and blown-out white, and vertices sometimes explode. The shaders and texture layouts were checked against the game's own files; lighting / exposure is the main suspect.
 
 Ideas, logs, captures and pull requests are welcome in the [issues](https://github.com/skoghostz/cherry-native/issues).
 
