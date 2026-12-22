@@ -726,7 +726,7 @@ DM_VK_MEM_ARBITER	developer	Memory			text			both
 DM_VK_MEM_DIAG	developer	Diagnostics			text			both							
 DM_VK_MEM_LEVEL	developer	Memory			text			both							
 DM_VK_MEM_LOCK_WHOLE	developer	Diagnostics			text			both							
-DM_VK_MESH	developer	Graphics			text		On; off with Qualcomm's driver, where mesh draws go through compute	both							
+DM_VK_MESH	developer	Graphics			text		On; off with Qualcomm's driver and Turnip, where mesh draws go through compute	both							
 DM_VK_MESH_EMU	developer	Graphics			text			both							
 DM_VK_MESH_EMU_BAR	developer	Graphics			text			both							
 DM_VK_MESH_EMU_BATCH	developer	Graphics			text			both							

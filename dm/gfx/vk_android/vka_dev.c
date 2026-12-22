@@ -229,13 +229,16 @@ static int init_once(void) {
     // prepass as spikes past the mesh stage and, with the mesh_prepass_cut workaround, Ocarina of Time's tree leaves, flowers, ferns and bushes not at all, while the
     // compute path draws them all and its house runs faster (docs/reference/rendering.md "Depth-only mesh prepass drawn as spikes on Qualcomm's driver", Open: the
     // driver's fault). Keyed on the driver ID it reports. DM_VK_MESH=1 takes the extension there, =0 leaves it off on every driver
+    // Turnip too: Mesa has no VK_EXT_mesh_shader for it (November 2026); a build that names the extension carries its packager's own. One of those (27.0.0-devel, Adreno 830) refuses the
+    // mesh pipelines of Monster Hunter Stories 3's characters (VK_ERROR_OUT_OF_HOST_MEMORY), which leaves a floating head; the compute path draws them whole, and faster (19 fps for 15.5)
     VkPhysicalDeviceDriverProperties pdr0 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
     VkPhysicalDeviceProperties2 pp0 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &pdr0};
     vk.vkGetPhysicalDeviceProperties2(V.pd, &pp0);
     int merge = pdr0.driverID == VK_DRIVER_ID_MESA_TURNIP && VKA_ENV("DM_VK_HOLD_COMPUTE_DEVICE", 1) && has_ext(de, nde, VK_KHR_MAINTENANCE_8_EXTENSION_NAME);
     if (merge) dext[ndext++] = VK_KHR_MAINTENANCE_8_EXTENSION_NAME;
-    int mesh_qcom = mesh_ext && pdr0.driverID == VK_DRIVER_ID_QUALCOMM_PROPRIETARY && !(mesh_env && *mesh_env);
-    int x_mesh = mesh_ext && !(mesh_env && !strcmp(mesh_env, "0")) && !mesh_qcom;
+    const char *emu_env = getenv("DM_VK_MESH_EMU");   // (=0 there: no compute path, so Turnip keeps the extension)
+    int mesh_cs = mesh_ext && !(mesh_env && *mesh_env) && (pdr0.driverID == VK_DRIVER_ID_QUALCOMM_PROPRIETARY || (pdr0.driverID == VK_DRIVER_ID_MESA_TURNIP && !(emu_env && !strcmp(emu_env, "0"))));
+    int x_mesh = mesh_ext && !(mesh_env && !strcmp(mesh_env, "0")) && !mesh_cs;
     if (x_mesh) dext[ndext++] = VK_EXT_MESH_SHADER_EXTENSION_NAME;
     int x_ph = has_ext(de, nde, "VK_QCOM_queue_perf_hint");
     if (x_ph) dext[ndext++] = "VK_QCOM_queue_perf_hint";
@@ -466,7 +469,7 @@ static int init_once(void) {
     { const char *e = getenv("DM_VK_MESH_EMU"); V.cs_groups = V.props.limits.maxComputeWorkGroupCount[0];   // compute through vka_memu.c (docs/reference/rendering.md "Mesh draws through compute")
       V.memu = e && *e ? strcmp(e, "0") != 0 : !V.task;
       if (V.memu) VLOGQ(dev, "mesh draws through compute (vka_memu.c): %s", e && *e ? "DM_VK_MESH_EMU=1" : V.mesh ? "the device has mesh shaders but no task shaders" : "the device has no mesh shaders (DM_VK_MESH_EMU=0: skipped instead)"); }
-    VLOGQ(dev, "mesh shading (NVN2 task and mesh programs): %s", V.task ? "on" : V.mesh ? "mesh shaders only (no taskShader)" : !mesh_ext ? "not on this device" : !x_mesh ? (mesh_qcom ? "off on Qualcomm's driver: mesh draws through compute (its mesh pipelines draw foliage wrong; DM_VK_MESH=1 takes them)" : "off (DM_VK_MESH=0)") : "extension without the mesh stage");
+    VLOGQ(dev, "mesh shading (NVN2 task and mesh programs): %s", V.task ? "on" : V.mesh ? "mesh shaders only (no taskShader)" : !mesh_ext ? "not on this device" : !x_mesh ? (mesh_cs && !V.memu ? "off on this driver, and DM_VK_MESH_EMU=0: mesh draws are skipped" : mesh_cs ? "off on this driver: mesh draws through compute (Qualcomm's mesh pipelines draw foliage wrong, Turnip has only its packagers'; DM_VK_MESH=1 takes them)" : "off (DM_VK_MESH=0)") : "extension without the mesh stage");
     if (V.mesh) VLOGQ(dev, "mesh shading limits: workgroups mesh %u / task %u invocations, mesh output %u vertices / %u primitives / %u components / %u bytes, task payload %u bytes, mesh shared %u bytes",
                      V.mesh_inv, V.task_inv, V.mesh_out_v, V.mesh_out_p, pmesh.maxMeshOutputComponents, pmesh.maxMeshOutputMemorySize, V.task_payload, pmesh.maxMeshSharedMemorySize);
     VLOGQ(dev, "subgroups: size %u, stages %#x (geometry %s, fragment %s, vertex %s), operations %#x, quad operations in all stages %s, required size stages %#x", p11.subgroupSize, p11.subgroupSupportedStages,
@@ -492,7 +495,7 @@ static int init_once(void) {
         if (e && *e) V.vin_dyn = strcmp(e, "0") != 0; else if (V.qcom_old) V.vin_dyn = 0;
         if (!V.vin_dyn) VLOGQ(dev, "vertex input dynamic state: off (%s; DM_VK_VIN_DYN=1: on), the vertex input goes into the pipeline", e && *e ? "DM_VK_VIN_DYN=0" : "Qualcomm driver before 512.800");
     }
-    auto_log(&(vka_auto_in){.driver_id = V.driver_id, .qcom_old = V.qcom_old, .mesh_ext = mesh_ext, .memu = V.memu, .vin_dyn_ext = vin_dyn_ext,
+    auto_log(&(vka_auto_in){.driver_id = V.driver_id, .qcom_old = V.qcom_old, .mesh_ext = mesh_cs, .memu = V.memu, .vin_dyn_ext = vin_dyn_ext,
                             .prof_one_lane = DM_GAME_NSUBGROUP_ONE_LANE, .prof_prepass_cut = DM_GAME_NMESH_PREPASS_CUT, .prof_oq_split = DM_GAME_OCCLUSION_SPLIT_PASS,
                             .game_oot = !strcmp(DM_GAME_ID, "0400486024DEC000")}, pdr.driverName);
     vka_enc_install();

@@ -24,10 +24,11 @@ int main(void) {
     CHECK((v = val(r, n, "DM_VK_FSR3_WAVE")) && !strcmp(v, "1"), "Turnip: FSR 3.1 quad shuffles");
     CHECK((v = val(r, n, "DM_VK_SUBGROUP_GS")) && !strcmp(v, "0"), "Turnip: one-lane geometry subgroups");
     CHECK((v = val(r, n, "DM_VK_SHUFFLE_LDS")) && !strcmp(v, "1"), "Turnip: shuffles through workgroup memory");
-    CHECK(!val(r, n, "DM_VK_MESH") && !val(r, n, "DM_VK_GS_FILL") && !val(r, n, "DM_VK_ONE_LANE") && !val(r, n, "DM_VK_OQ_SPLIT_PASS") && !val(r, n, "DM_VK_PREWARM"),
+    CHECK((v = val(r, n, "DM_VK_MESH")) && !strcmp(v, "0"), "Turnip: mesh extension off");
+    CHECK(!val(r, n, "DM_VK_GS_FILL") && !val(r, n, "DM_VK_ONE_LANE") && !val(r, n, "DM_VK_OQ_SPLIT_PASS") && !val(r, n, "DM_VK_PREWARM"),
           "Turnip: no Qualcomm rule");
     CHECK((v = val(r, n, "DM_VK_HALF_BCAST")) && !strcmp(v, "1"), "Turnip: half-subgroup shuffles as broadcasts");
-    CHECK(n == 7, "Turnip: 7 rules, got %d", n);
+    CHECK(n == 8, "Turnip: 8 rules, got %d", n);
     // ... running Ocarina of Time: map snapshot sub-blocks too; Qualcomm's driver does not take it
     n = vka_auto_rules(&(vka_auto_in){.driver_id = VKA_DRV_TURNIP, .game_oot = 1}, r, 16);
     CHECK((v = val(r, n, "DM_VK_MAPS_SUBBLOCK")) && !strcmp(v, "1") && n == 8, "Turnip, Ocarina of Time: map sub-blocks (%d rules)", n);

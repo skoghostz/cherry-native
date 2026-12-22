@@ -17,7 +17,7 @@ enum { VKA_DRV_QCOM = 8, VKA_DRV_TURNIP = 18 };   // VK_DRIVER_ID_QUALCOMM_PROPR
 typedef struct {
     int driver_id;          // VkPhysicalDeviceDriverProperties.driverID
     int qcom_old;           // Qualcomm's own driver before 512.800 (V.qcom_old)
-    int mesh_ext;           // the device lists VK_EXT_mesh_shader
+    int mesh_ext;           // the device lists VK_EXT_mesh_shader (and the compute path is there to take its place)
     int memu;               // NVN2 mesh draws through compute (V.memu)
     int vin_dyn_ext;        // the device has vertex input dynamic state (before DM_VK_VIN_DYN)
     int prof_one_lane;      // the profile's subgroup_one_lane keys (DM_GAME_NSUBGROUP_ONE_LANE)
@@ -32,7 +32,7 @@ typedef struct { const char *key, *why; char val[8]; } vka_auto_rule;   // why: 
 static inline int vka_auto_rules(const vka_auto_in *in, vka_auto_rule *o, int max) {
     int n = 0, q = in->driver_id == VKA_DRV_QCOM, t = in->driver_id == VKA_DRV_TURNIP;
 #define VKA_AUTO_ADD(c, k, v, w) do { if ((c) && n < max) { o[n].key = (k); o[n].why = (w); snprintf(o[n].val, sizeof o[n].val, "%d", (int)(v)); n++; } } while (0)
-    VKA_AUTO_ADD(q && in->mesh_ext, "DM_VK_MESH", 0, "mesh draws through compute");                          // vka_dev.c mesh_qcom
+    VKA_AUTO_ADD((q || t) && in->mesh_ext, "DM_VK_MESH", 0, "mesh draws through compute");                   // vka_dev.c mesh_cs
     VKA_AUTO_ADD(in->qcom_old && in->vin_dyn_ext, "DM_VK_VIN_DYN", 0, "driver version before 512.800");     // vka_dev.c
     VKA_AUTO_ADD(in->qcom_old, "DM_VK_PREWARM", 0, "driver version before 512.800");                         // vka_pso.c prewarm
     VKA_AUTO_ADD(t, "DM_VK_PSO_SLOTS", vkpg_cap_default(1), NULL);                                           // vka_pso.c gate_cap
