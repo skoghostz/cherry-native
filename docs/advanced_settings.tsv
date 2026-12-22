@@ -685,6 +685,7 @@ DM_VK_HOSTMEM_ARENA_MB	developer	Memory			text			both
 DM_VK_IMGMEM	developer	Memory			text			both							
 DM_VK_IMG_DIAG	developer	Diagnostics			text			both							
 DM_VK_IMG_LIMIT_MB	advanced	Memory	Texture cache limit	the game is killed for memory (lower it) or textures keep reloading (raise it)	number	512..8192 MiB|1024,2048,3072,4096	Measured from free memory	both	Too high a limit lets Android kill the game.						
+DM_VK_IMG_POOL_TEX	developer	Memory			text			both							
 DM_VK_IMG_PSI	advanced	Memory	Memory pressure guard	textures reload and stutter although the phone has free memory (Off gives the older behaviour)	toggle	Off=0;On=1	On: the texture cache shrinks when Android stalls on memory	both							
 DM_VK_IMG_PSI_EASE	developer	Diagnostics			text			both							
 DM_VK_IMG_PSI_HOLD	developer	Diagnostics			text			both							
@@ -797,7 +798,9 @@ DM_VK_POOL_EAGER	developer	Graphics			text			both
 DM_VK_POOL_FAST	developer	Memory			text			both							
 DM_VK_POOL_FB	developer	Memory			text			both							
 DM_VK_POOL_FB_EARLY	developer	Diagnostics			text			both							
+DM_VK_POOL_HANDLES	developer	Memory			text			both							
 DM_VK_POOL_RESERVE	developer	Memory			text			both							
+DM_VK_POOL_RETYPE	developer	Memory			text			both							
 DM_VK_POOL_SKIP_ZERO	developer	Memory			text			both							
 DM_VK_POOL_SLOT_BIND	developer	Diagnostics			text			both							
 DM_VK_PREFAULT	developer	Diagnostics			text			both							

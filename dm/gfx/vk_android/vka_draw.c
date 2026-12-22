@@ -2248,6 +2248,11 @@ static int bind_sets(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE], cons
         if (n < 0) { static _Atomic int k; if (atomic_fetch_add(&k, 1) < 16) VRED("shader %016llx: %s; skipped", (unsigned long long)s->key, g_wk.why[st]); return 0; }
         any_pool |= g_wk.pool[st];
         if ((g_wk.pool[st] & VKA_USES_IMG_POOL) && !g_sets_dry) vka_tex_img_pool_use(bp == VK_PIPELINE_BIND_POINT_COMPUTE ? g_cb : VK_NULL_HANDLE);   // the images it can name exist before it runs
+        if (st == 5 && (g_wk.pool[st] & VKA_USES_IMG_POOL) && bp == VK_PIPELINE_BIND_POINT_COMPUTE && !g_sets_dry) {
+            if (VKA_ENV("DM_VK_IMG_POOL_TEX", 1)) for (int i = 0; i < g_wk.n[5]; i++) for (int k = 0; k < s->n_img_at; k++) { const vka_res *x = &g_wk.r[5][i];
+                if (x->desc != VK_DESCRIPTOR_TYPE_STORAGE_BUFFER || x->what != VKA_R_BUF || !x->addr || x->binding != s->img_at[k] >> 8) continue;
+                vka_img *im = vka_tex_img_pool_tex(g_cb, x->addr + 4ull * (s->img_at[k] & 255)); if (im && g_noutputs < 512) g_outputs[g_noutputs++] = im; }
+        }
         if (st == 5 && (g_wk.pool[st] & VKA_USES_IMG_POOL) && bp == VK_PIPELINE_BIND_POINT_COMPUTE && !g_sets_dry && vka_tex_img_pool_left())
             for (int i = 0; i < g_wk.n[5]; i++) { const vka_res *x = &g_wk.r[5][i];
                 if (x->desc != VK_DESCRIPTOR_TYPE_STORAGE_BUFFER || x->what != VKA_R_BUF || !x->addr) continue;
@@ -2336,6 +2341,18 @@ static int ahead_images(vka_shader *const sh[VKA_NSTAGE]) {
             for (int j = 0; j < n; j++) if (ids[j] == r[i].tid) { memmove(ids + j, ids + j + 1, (--n - j) * sizeof *ids); break; }
     }
     return n && vka_tex_ahead(ids, n);
+}
+// Textures these stages sample through the pool table whose slot has no image yet, by the storage buffer words their modules load the handles from (tex_at): made before the draw or
+// dispatch reads them (vka_tex.c vka_tex_pool_missing)
+static int pool_words(vka_shader *const sh[VKA_NSTAGE], uint32_t *words, int cap) {
+    int m = 0;
+    for (int st = 0; st < VKA_NSTAGE; st++) if (sh[st] && sh[st]->n_tex_at && g_wk.pool[st]) {
+        const vka_shader *s = sh[st]; const vka_res *r = g_wk.r[st]; uint64_t a[48]; int n = 0;
+        for (int i = 0; i < g_wk.n[st]; i++) if (r[i].desc == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER && r[i].what == VKA_R_BUF && r[i].addr)
+            for (int k = 0; k < s->n_tex_at && n < 48; k++) if (s->tex_at[k] >> 8 == r[i].binding) a[n++] = r[i].addr + 4ull * (s->tex_at[k] & 255);
+        if (n && m + n <= cap) m += vka_tex_pool_missing(a, n, words + m);
+    }
+    return m;
 }
 // Images first used by a draw (from the walk, walk_all), or remade with storage use (vka_tex.c img_storage_upgrade): dry = only whether there is one
 static int make_images(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE], int dry) {
@@ -3498,6 +3515,7 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
         vka_rp_end(); make_images(d, sh, 0);
         if (group) vka_tex_ahead_end();
     }
+    if (VKA_ENV("DM_VK_POOL_HANDLES", 1)) { uint32_t pw[48 * VKA_NSTAGE]; int np = pool_words(sh, pw, 48 * VKA_NSTAGE); if (np) { vka_rp_end(); vka_tex_handle_prefetch(g_cb, pw, (size_t)np); } }
     if (vka_rs_on()) rs_fetch_fix(sh, d);   // PEANUTS (350): DM_RES_SCALE: a shader that fetches by pixel sees its 2D textures at one scale
     if (R.on && R.bar_pending && bar_hazard(sh, d)) { g_bar_late++; vka_rp_end(); }   // the game barrier taken inside the pass is needed here: the pass ends (its full barrier) first
     if (R.on && UB.n && ub_hazard(d, sh, mesh, dw, di)) vka_rp_end();
@@ -4020,6 +4038,17 @@ int vka_is_ndve_key(uint64_t k) {
 // Buffer textures bound as texel buffers (vka_tbuf.c) too: their views are of the texture's own format, so a float image over an R32_UINT one read the counts it holds converted
 // (Orbitals: Unreal's Niagara draw-argument compute 742f0130cd7af9e4 read a particle count of 75 from its RWBuffer<uint> as 0x37160000, 75 x 2^-23, and wrote that as the
 // instance count of an indexed indirect draw: 924 million quads, a GPU timeout seconds into the first area)
+// The same for textures and images picked at run time: the class of the texture each handle word names now (vka_spvpatch.c vka_spv_pool_retype). DM_VK_POOL_RETYPE=0 (live): floats, as before
+static void pool_masks(const vka_shader *cs, uint64_t *um, uint64_t *sm) {
+    const vka_res *r = g_wk.r[5];
+    for (int i = 0; i < g_wk.n[5]; i++) if (r[i].desc == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER && r[i].what == VKA_R_BUF && r[i].addr)
+        for (int k = 0; k < cs->n_tex_at + cs->n_im_at; k++) {
+            uint32_t at = k < cs->n_tex_at ? cs->tex_at[k] : cs->im_at[k - cs->n_tex_at];
+            if (at >> 8 != r[i].binding) continue;
+            int id = vka_tex_img_handle(r[i].addr + 4ull * (at & 255)), c = id > 0 ? vka_tex_id_class_rec(id) : 0; uint64_t bit = 1ull << (k < cs->n_tex_at ? k : 48 + k - cs->n_tex_at);
+            if (c == 1) *um |= bit; else if (c == 2) *sm |= bit;
+        }
+}
 static VkPipeline cs_pipe(vka_shader *cs, const vka_layout *lay) {
     uint64_t um = 0, sm = 0, fm = 0, rc = 0, rs = 0, rx = 0; vka_res *r = g_wk.r[5];
     int ret = VKA_ENV("DM_VK_IMG_RETYPE", 1);
@@ -4046,6 +4075,7 @@ static VkPipeline cs_pipe(vka_shader *cs, const vka_layout *lay) {
         uint64_t mixed = (um & sm) | ((um | sm) & fm); um &= ~mixed; sm &= ~mixed;   // (an array binding with elements of more than one class keeps its float type)
     }
     rc = rect_bits(rc, rs, rx | um | sm);
+    if (cs->pool_rt && ret && VKA_ENV("DM_VK_POOL_RETYPE", 1)) { um = sm = rc = 0; pool_masks(cs, &um, &sm); }
     if (um | sm | rc) {
         VkPipeline q = vka_cs_pipeline_img(cs, lay, um | rc, sm | rc);
         if (!q && rc && (um | sm) && !vka_pso_wait) q = vka_cs_pipeline_img(cs, lay, um, sm);   // (refused with the rectangle textures: the retypes alone)
@@ -4454,6 +4484,7 @@ void vka_dispatch(vka_dstate *d, const p_dispatch *dp) {
     }
     c0_at c0 = {0};
     walk_all(d, sh);
+    if (VKA_ENV("DM_VK_POOL_HANDLES", 1)) { uint32_t pw[48 * VKA_NSTAGE]; int np = pool_words(sh, pw, 48 * VKA_NSTAGE); if (np) { vka_rp_end(); vka_tex_handle_prefetch(g_cb, pw, (size_t)np); } }
     if (vka_rs_on()) rs_fetch_fix(sh, d);   // PEANUTS (350): DM_RES_SCALE: a shader that fetches by pixel sees its 2D textures at one scale
     VkPipeline p = cs_pipe(sh[5], &lay);   // (from the walk: the retyped pipeline or the base one, only the one dispatched)
     if (vka_hung()) return;   // a hang declared while the pipeline was made (this fork)

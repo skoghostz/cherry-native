@@ -374,7 +374,9 @@
     X(DM_VK_POOL_EAGER,          0, live, pool, "", 0, "1: before taking the texture pool readbacks that are done, the recording thread waits (at most the hang time)...") \
     X(DM_VK_POOL_FB,             1, restart, pool, "", 0, "0: the GPU no longer reports the texture IDs shaders read through the texture pool: every module made gets...") \
     X(DM_VK_POOL_FB_EARLY,       1, live, pool, "", 0, "0: no pixel module that reports its pool reads gets EarlyFragmentTests; its depth and stencil tests then run...") \
-    X(DM_VK_POOL_HANDLES,        1, live, pool, "", 0, "0: compute dispatches with a pool no longer make the images named by the handles in their uniform buffers before they run (default 1)") \
+    X(DM_VK_IMG_POOL_TEX,        1, live, pool, "", 0, "1: a shader that picks its images at run time also writes the ones the game registered as textures; 0: those writes are lost") \
+    X(DM_VK_POOL_HANDLES,        1, live, pool, "", 0, "0: draws and dispatches that read the texture pool no longer make the images their handles name before they run (default 1)") \
+    X(DM_VK_POOL_RETYPE,         1, live, pool, "", 0, "0: a compute shader's textures and images picked at run time keep their float type over an integer texture (1: retyped as that integer class)") \
     X(DM_VK_POOL_HANDLES_LOG,    0, live, pool, "", 1, "=<lines>: with DM_VK_BIND_LOG, every handle of the logged dispatches: its texture and the slot image") \
     X(DM_VK_POOL_REL_REWRITE,    1, live, pool, "", 0, "0: a released pool-named image does not get its pool slots rewritten (default 1)") \
     X(DM_VK_POOL_REWRITE,        0, live, pool, "", 1, "=<n>: rewrites the texture pool tables (a change re-runs it)") \

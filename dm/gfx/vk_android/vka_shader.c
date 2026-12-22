@@ -1231,7 +1231,14 @@ VkShaderModule vka_shader_img_module(vka_shader *s, uint64_t umask, uint64_t sma
     const dmsh_vk_module *m = vka_shlib_module(s->lib, s->e, var);
     size_t nb = 0; uint32_t *w = m ? lib_words(s->lib, s->e, m, &nb, err, sizeof err) : NULL;
     if (w) prep_words(s->e, s->key, &w, &nb);
-    size_t on = 0; uint32_t *o = w ? vka_spv_tex_variant(w, nb / 4, 0, umask, smask, vka_rs_q / 4.0f, &on, err, sizeof err) : NULL;   // (compute: stage 0's binding range)
+    size_t on = 0; uint32_t *o = NULL;
+    if (w && s->pool_rt) {   // the masks name the words its handles come from (vka_draw.c cs_pipe)
+        uint32_t at[64], c1b = UINT32_MAX; uint8_t cl[64]; int nt = s->n_tex_at, n = nt + s->n_im_at;
+        for (int k = 0; k < n; k++) { int bit = k < nt ? k : 48 + k - nt; at[k] = k < nt ? s->tex_at[k] : s->im_at[k - nt]; cl[k] = umask >> bit & 1 ? 1 : smask >> bit & 1 ? 2 : 0; }
+        for (uint32_t k = 0; k < s->e->bind_count; k++) if (s->b[k].kind == DMSH_VK_KIND_C1) c1b = s->b[k].binding;
+        o = vka_spv_pool_retype(w, nb / 4, DMSH_VK_SET_POOL, DMSH_VK_POOL_TEX_BINDING, DMSH_VK_POOL_IMG_BINDING, DMSH_VK_SET_DRAW, c1b != UINT32_MAX ? vka_shlib_c1(s->lib, s->e) : NULL, s->e->c1_len, c1b, at, cl, nt, n, &on, err, sizeof err);
+        if (!o && !err[0]) snprintf(err, sizeof err, "no read or write of these words' textures was found");
+    } else if (w) o = vka_spv_tex_variant(w, nb / 4, 0, umask, smask, vka_rs_q / 4.0f, &on, err, sizeof err);   // (compute: stage 0's binding range)
     if (o) { VkShaderModuleCreateInfo ci = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = on * 4, .pCode = o};
              VkResult r = vk.vkCreateShaderModule(V.dev, &ci, NULL, &mod); if (r) { snprintf(err, sizeof err, "vkCreateShaderModule %d", r); mod = VK_NULL_HANDLE; } }
     free(w); free(o);
@@ -1371,6 +1378,22 @@ void vka_shader_unpin(vka_shader *const *sh, int n) {
     for (int i = 0; i < n; i++) if (sh[i] && vka_mh_unpin(&sh[i]->pins) && rel && !sh[i]->own_mod) mods_drop(sh[i]);
     pthread_mutex_unlock(&g_mu);
 }
+// Which storage buffers a compute shader loads its image table handles from, for DM_VK_IMG_POOL_TEX (vka_tex.c vka_tex_img_pool_tex): read once, when the shader is made
+static void img_src_scan(vka_shader *s, const vka_shlib *L, const dmsh_vk_entry *e, const dmsh_vk_module *m) {
+    int pool = 0, tex = 0; uint32_t c1b = UINT32_MAX; for (uint32_t k = 0; k < e->bind_count; k++) { pool |= e->stage == DMSH_VK_STAGE_CS && s->b[k].kind == DMSH_VK_KIND_IMG_POOL; tex |= s->b[k].kind == DMSH_VK_KIND_TEX_POOL; if (s->b[k].kind == DMSH_VK_KIND_C1) c1b = s->b[k].binding; }
+    if (!pool && !tex) return;
+    size_t nb = 0; char err[96]; uint32_t *w = vka_shlib_spirv(L, m, &nb, err, sizeof err);
+    if (!w) return;
+    int left = 0, n;
+    if (tex) { n = vka_spv_img_pool_src(w, nb / 4, DMSH_VK_SET_POOL, DMSH_VK_POOL_TEX_BINDING, 0, DMSH_VK_SET_DRAW, c1b != UINT32_MAX ? vka_shlib_c1(L, e) : NULL, e->c1_len, c1b, s->tex_at, 48, &left); s->n_tex_at = (uint8_t)(n > 0 ? n : 0); }
+    if (!pool) { free(w); return; }
+    left = 0; n = vka_spv_img_pool_src(w, nb / 4, DMSH_VK_SET_POOL, DMSH_VK_POOL_IMG_BINDING, 0, DMSH_VK_SET_DRAW, c1b != UINT32_MAX ? vka_shlib_c1(L, e) : NULL, e->c1_len, c1b, s->im_at, 16, &left); s->n_im_at = (uint8_t)(n > 0 ? n : 0);
+    s->pool_rt = 1;
+    for (uint32_t k = 0; k < e->bind_count; k++) switch (s->b[k].kind) { case DMSH_VK_KIND_TEX: case DMSH_VK_KIND_TBUF: case DMSH_VK_KIND_IMG: case DMSH_VK_KIND_TEX_UBO: case DMSH_VK_KIND_TEX_C2A: case DMSH_VK_KIND_IMG_UBO: s->pool_rt = 0; }
+    left = 0; n = vka_spv_img_pool_src(w, nb / 4, DMSH_VK_SET_POOL, DMSH_VK_POOL_IMG_BINDING, 1, DMSH_VK_SET_DRAW, c1b != UINT32_MAX ? vka_shlib_c1(L, e) : NULL, e->c1_len, c1b, s->img_at, 16, &left); s->n_img_at = (uint8_t)(n > 0 ? n : 0);
+    if (n <= 0 || left) { static _Atomic int k; if (atomic_fetch_add(&k, 1) < 8) VLOGQ(pool, "shader %016llx: %d image handles come from no storage buffer word the scan can name (%d words named)", (unsigned long long)s->key, left, n); }
+    free(w);
+}
 // PEANUTS begin (350, from the Switch 1 engine): resolution scale (DM_RES_SCALE, vka_tex.c vka_resscale.inc): what a shader made while it is on does with the translator's
 // scale code: rs_fetch (it reads render_scale[1 + i]: vka_draw.c rs_fetch_fix brings its 2D textures to one scale), and the counts of the `res scale:` statistics line
 static void rs_scan(vka_shader *s, const vka_shlib *L, const dmsh_vk_entry *e, const dmsh_vk_module *m) {
@@ -1416,6 +1439,7 @@ static vka_shader *make_new(const vka_shlib *L, uint64_t key, int private_parent
         if (m) s->mods[DMSH_VK_MOD_BASE] = spv_module_(V.dev, L, e, m, key, &why, err, sizeof err,
             e->stage == DMSH_VK_STAGE_FS && VKA_ENV("DM_VK_FOUT_COMPS", 1) ? s->fcomp : NULL, mixed ? legacy : NULL, vin, deferred);
         if (legacy) vka_texel_bindings(legacy, e->bind_count, legacy);  // after mixed-handle recovery, which uses the sampler metadata
+        if (m && !why) img_src_scan(s, L, s->e, m);
         if (m && !why && vka_rs_on()) rs_scan(s, L, s->e, m);   // PEANUTS (350): DM_RES_SCALE: its use of the translator's scale code (below)
         if (!why && e->stage == DMSH_VK_STAGE_GS && VKA_ENV("DM_VK_GS_CLAIM", 1)) {   // memory writes: made once per primitive (vka_spv_gs_claim)
             char e2[256] = ""; s->gs_fx = gs_words(s, NULL, NULL, e2, sizeof e2);

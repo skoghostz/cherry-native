@@ -793,16 +793,19 @@ static int texel_read_op(uint32_t op) {   // a read whose result is the texel ve
     return op == OpImageSampleImplicitLod || op == OpImageSampleExplicitLod || op == OpImageSampleProjImplicitLod || op == OpImageSampleProjExplicitLod
         || op == OpImageFetch || op == OpImageGather || op == OpImageRead;
 }
-uint32_t *vka_spv_img_retype(const uint32_t *w, size_t nw, uint32_t base, uint64_t umask, uint64_t smask, size_t *out_nw, char *err, size_t errn) {
+// site (or NULL): per id, 1 uint / 2 int: an access chain into an image array whose element is used as that class. The array keeps its variable for the other chains; these go
+// through a second variable of the same set and binding, whose element is the integer twin (Vulkan lets variables share a binding)
+static uint32_t *img_retype(const uint32_t *w, size_t nw, uint32_t base, uint64_t umask, uint64_t smask, uint8_t *site, size_t *out_nw, char *err, size_t errn) {
 #define FAIL(...) do { snprintf(err, errn, __VA_ARGS__); goto fail; } while (0)
-    uint32_t *cls = NULL, *bind = NULL, *set = NULL, *ty = NULL, *rt = NULL, *ptee = NULL, *si_of = NULL, *limg = NULL; vec_t o = {0};
+    uint32_t *cls = NULL, *bind = NULL, *set = NULL, *ty = NULL, *rt = NULL, *ptee = NULL, *si_of = NULL, *limg = NULL, *arr = NULL, *vty = NULL; vec_t o = {0};
+    enum { MAXAL = 16 }; struct { uint32_t var, id, len; int m, c; } al[MAXAL]; int nal = 0;
     // cls[id]: 1 uint / 2 int (bit 4: a retyped variable, else a loaded image; bit 5: a sampled image, bit 6: a descriptor array variable); ty[id]: components of a float scalar / vector type; rt[id]: an id's
     // result type; si_of[id]: the image type of sampled image type id
     if (nw < 5 || w[0] != 0x07230203) { snprintf(err, errn, "not SPIR-V"); return NULL; }
     uint32_t bound = w[3];
-    if ((umask | smask) == 0 || (umask & smask)) { snprintf(err, errn, "no image, or an image both uint and int"); return NULL; }
+    if ((!site && (umask | smask) == 0) || (umask & smask)) { snprintf(err, errn, "no image, or an image both uint and int"); return NULL; }
     if (!(cls = calloc(bound, 4)) || !(bind = calloc(bound, 4)) || !(set = calloc(bound, 4)) || !(ty = calloc(bound, 4)) || !(rt = calloc(bound, 4)) || !(ptee = calloc(bound, 4))
-        || !(si_of = calloc(bound, 4)) || !(limg = calloc(bound, 4))) FAIL("out of memory");
+        || !(si_of = calloc(bound, 4)) || !(limg = calloc(bound, 4)) || !(arr = calloc(bound, 8)) || !(vty = calloc(bound, 4))) FAIL("out of memory");
     for (uint32_t i = 0; i < bound; i++) bind[i] = set[i] = ~0u;
     enum { MAXIMG = 16 };
     struct { uint32_t f[8]; } img[MAXIMG]; uint32_t img_id[MAXIMG]; int nimg = 0;   // every OpTypeImage: its 8 operand words after the result (sampled type .. format)
@@ -821,6 +824,9 @@ uint32_t *vka_spv_img_retype(const uint32_t *w, size_t nw, uint32_t base, uint64
         else if (op == OpTypeImage && len >= 9 && w[i + 1] < bound) { if (nimg == MAXIMG) FAIL("more than %d image types", MAXIMG); img_id[nimg] = w[i + 1]; memset(img[nimg].f, 0, 32); memcpy(img[nimg].f, w + i + 2, 7 * 4); nimg++; }
         else if (op == OpTypeSampledImage && len >= 3 && w[i + 1] < bound) si_of[w[i + 1]] = w[i + 2];
         else if (op == OpTypePointer && len >= 4 && w[i + 2] == SCUniformConstant && w[i + 1] < bound) ptee[w[i + 1]] = w[i + 3];
+        else if (op == OpTypeArray && len == 4 && w[i + 1] < bound) { arr[2 * w[i + 1]] = w[i + 2]; arr[2 * w[i + 1] + 1] = w[i + 3]; }
+        else if (op == 29 && len == 3 && w[i + 1] < bound) arr[2 * w[i + 1]] = w[i + 2];   // OpTypeRuntimeArray: no length
+        else if (op == OpVariable && len >= 4 && w[i + 2] < bound && w[i + 3] == SCUniformConstant) vty[w[i + 2]] = w[i + 1];
         else if (op == OpFunction && first_fn == nw) first_fn = i;
         if ((i >= first_fn || op == OpConstant || op == OpConstantComposite || op == OpConstantNull || op == OpUndef) && len >= 3 && w[i + 1] < bound && w[i + 2] < bound
             && op != OpStore && op != OpImageWrite && op != OpDecorate && op != OpName && op != OpFunction) rt[w[i + 2]] = w[i + 1];
@@ -869,11 +875,23 @@ uint32_t *vka_spv_img_retype(const uint32_t *w, size_t nw, uint32_t base, uint64
     // and pointers to them
     uint32_t nb = bound, mk_t[2][5] = {{0}}, need[2] = {0};
     for (int k = 0; k < nv; k++) need[(cls[vid[k]] & 3) - 1] = 1;
+    for (size_t i = first_fn; site && i < nw; i += w[i] >> 16) {   // the second variables: one a pool variable and class
+        uint32_t op = w[i] & 0xffff, len = w[i] >> 16, dst = len == 5 && w[i + 2] < bound ? w[i + 2] : 0, v = dst && w[i + 3] < bound ? w[i + 3] : 0;
+        if ((op != OpAccessChain && op != OpInBoundsAccessChain) || !v || !site[dst]) continue;
+        uint32_t at = vty[v] < bound ? ptee[vty[v]] : 0, el = at < bound ? arr[2 * at] : 0; int m = 0, k = 0, c = site[dst] - 1;
+        while (m < nimg && img_id[m] != el) m++;
+        const uint32_t *f = m < nimg ? img[m].f : NULL;
+        if (!f || f[0] != t_f32 || !((f[5] == 2 && f[6] == 0) || (f[5] == 1 && f[2] != 1))) { site[dst] = 0; continue; }   // (typed already, a depth comparison, or no image: left as it is)
+        while (k < nal && (al[k].var != v || al[k].c != c)) k++;
+        if (k == nal) { if (nal == MAXAL) FAIL("too many image pools"); al[k].var = v; al[k].id = nb++; al[k].len = arr[2 * at + 1]; al[k].m = m; al[k].c = c; nal++; }
+        need[c] = 1;
+    }
+    if (site && !nv && !nal) { err[0] = 0; goto fail; }   // nothing to do
     for (int c = 0; c < 2; c++) if (need[c]) for (int n = 1; n <= 4; n++) if (!t_ivec[c][n]) t_ivec[c][n] = mk_t[c][n] = nb++;
     uint32_t twin[MAXIMG][2] = {{0}}, mk_twin[MAXIMG][2] = {{0}}, ptwin[MAXIMG][2] = {{0}}, mk_ptwin[MAXIMG][2] = {{0}};
     uint32_t stwin[MAXIMG][2] = {{0}}, mk_stwin[MAXIMG][2] = {{0}}, pstwin[MAXIMG][2] = {{0}}, mk_pstwin[MAXIMG][2] = {{0}};
-    for (int k = 0; k < nv; k++) {
-        int c = (cls[vid[k]] & 3) - 1, m = (int)vimg[k], comb = (cls[vid[k]] & 32) != 0;
+    for (int k = 0; k < nv + nal; k++) {
+        int c = k < nv ? (int)(cls[vid[k]] & 3) - 1 : al[k - nv].c, m = k < nv ? (int)vimg[k] : al[k - nv].m, comb = k < nv && (cls[vid[k]] & 32) != 0;
         if (!twin[m][c]) {
             for (int j = 0; j < nimg; j++) if (img[j].f[0] == t_int[c] && t_int[c] && !memcmp(img[j].f + 1, img[m].f + 1, 6 * 4)) twin[m][c] = img_id[j];
             if (!twin[m][c]) twin[m][c] = mk_twin[m][c] = nb++;
@@ -914,6 +932,29 @@ uint32_t *vka_spv_img_retype(const uint32_t *w, size_t nw, uint32_t base, uint64
                 uint32_t x[] = {4u << 16 | OpVariable, ptr, v, SCUniformConstant};
                 if (!put_n(&o, x, 4)) FAIL("out of memory");
             }
+            for (int k = 0; k < nal; k++) {
+                uint32_t ta = nb++, tp = nb++, x[] = {al[k].len ? 4u << 16 | OpTypeArray : 3u << 16 | 29, ta, twin[al[k].m][al[k].c], al[k].len}, y[] = {4u << 16 | OpTypePointer, tp, SCUniformConstant, ta, 4u << 16 | OpVariable, tp, al[k].id, SCUniformConstant};
+                if (!put_n(&o, x, al[k].len ? 4 : 3) || !put_n(&o, y, 8)) FAIL("out of memory");
+            }
+        }
+        if (nal && op == OpEntryPoint && w[1] >= 0x00010400) {   // (from SPIR-V 1.4 on the interface lists every module variable)
+            if (!put_n(&o, in, len)) FAIL("out of memory");
+            o.w[o.n - len] = (len + (uint32_t)nal) << 16 | OpEntryPoint;
+            for (int k = 0; k < nal; k++) if (!put(&o, al[k].id)) FAIL("out of memory");
+            i += len; continue;
+        }
+        if (nal && op == OpDecorate && len >= 3) {   // the second variable has the first one's set, binding and access
+            if (!put_n(&o, in, len)) FAIL("out of memory");
+            for (int k = 0; k < nal; k++) if (al[k].var == w[i + 1]) { if (!put_n(&o, in, len)) FAIL("out of memory"); o.w[o.n - len + 1] = al[k].id; }
+            i += len; continue;
+        }
+        if (nal && (op == OpAccessChain || op == OpInBoundsAccessChain) && len == 5 && w[i + 2] < bound && site[w[i + 2]]) {
+            int k = 0, c = site[w[i + 2]] - 1; while (k < nal && (al[k].var != w[i + 3] || al[k].c != c)) k++;
+            if (k == nal) FAIL("no second variable for the chain %u", w[i + 2]);
+            cls[w[i + 2]] = (uint32_t)(c + 1) | 16; limg[w[i + 2]] = (uint32_t)al[k].m + 1;
+            if (!put_n(&o, in, len)) FAIL("out of memory");
+            o.w[o.n - len + 1] = ptwin[al[k].m][c]; o.w[o.n - len + 3] = al[k].id;
+            i += len; continue;
         }
         if (op == OpVariable && len >= 4 && w[i + 2] < bound && cls[w[i + 2]] && i < first_fn) { i += len; continue; }   // re-emitted above
         if ((op == OpAccessChain || op == OpInBoundsAccessChain) && len == 5 && w[i + 3] < bound && (cls[w[i + 3]] & 64) && w[i + 2] < bound) {
@@ -964,13 +1005,14 @@ uint32_t *vka_spv_img_retype(const uint32_t *w, size_t nw, uint32_t base, uint64
         i += len;
     }
     o.w[3] = nb;
-    free(cls); free(bind); free(set); free(ty); free(rt); free(ptee); free(si_of); free(limg);
+    free(cls); free(bind); free(set); free(ty); free(rt); free(ptee); free(si_of); free(limg); free(arr); free(vty);
     *out_nw = o.n; return o.w;
 fail:
-    free(cls); free(bind); free(set); free(ty); free(rt); free(ptee); free(si_of); free(limg); free(o.w);
+    free(cls); free(bind); free(set); free(ty); free(rt); free(ptee); free(si_of); free(limg); free(arr); free(vty); free(o.w);
     return NULL;
 #undef FAIL
 }
+uint32_t *vka_spv_img_retype(const uint32_t *w, size_t nw, uint32_t base, uint64_t umask, uint64_t smask, size_t *out_nw, char *err, size_t errn) { return img_retype(w, nw, base, umask, smask, NULL, out_nw, err, errn); }
 
 // vka_spv_instance: an instanced variant of a vertex or pixel shader (vka_draw.c's instanced runs, DM_VK_INSTANCE). Draws that repeat one mesh with only one uniform
 // block's offset changed become one instanced draw: every read of the block at `binding` (the translator's vec4 data[4096] constant buffer) goes to data[i + d],
@@ -1804,6 +1846,125 @@ fail:
     smod_close(&G); free(decl.w); free(posblk); free(o.w);
     return NULL;
 #undef FAIL
+}
+// Where the image table handles a compute shader writes through come from (an access chain whose loaded image an OpImageWrite takes): at gets one entry (binding << 8 | byte offset / 4) for each storage buffer word (set draw_set) that
+// reaches the index of an access chain on the image table (pool_set / pool_binding). The index is followed back through value operations and local variables, not through the
+// pointer of a load. The translator reads a word at guest address a as element (a + offset - (a & -64)) >> 2 of the buffer bound at a & -64: offset is the sum of the constants
+// added there, the module's or the shader's own (c1, c1_len bytes, uniform binding c1_bind).
+// The number of entries, at most cap; -1: not read. *left: handles whose word is not found that way
+// written: only chains whose loaded image an OpImageWrite takes; 0: every chain on that table (the sampled one: DM_VK_POOL_HANDLES)
+// per (or NULL; a zeroed word per id): bit k of an access chain's result id: its index comes from at[k]
+static int pool_src(const uint32_t *w, size_t nw, uint32_t pool_set, uint32_t pool_binding, int written, uint32_t draw_set, const uint8_t *c1, size_t c1_len, uint32_t c1_bind, uint32_t *at, int cap, int *left, uint64_t *per) {
+    enum { SCUniform = 2, SCFunction = 7, SCStorageBuffer = 12, DecBinding = 33, DecDescriptorSet = 34, OpStore_ = 62, OpImageWrite_ = 99, OpIAdd_ = 128, OpISub_ = 130, OpSelect_ = 169, OpShiftRightLogical_ = 194, OpBitwiseAnd_ = 199 };   // (the translator declares a storage buffer as a BufferBlock in Uniform)
+    *left = 0;
+    if (nw < 5 || w[0] != 0x07230203 || w[3] > (1u << 22)) return -1;
+    uint32_t bound = w[3]; int rc = -1, na = 0; size_t nst = 0, cst = 0;
+    uint32_t *set = malloc(bound * 4), *bind = malloc(bound * 4), *base = calloc(bound, 4), *idx = calloc(bound, 4), *stack = malloc(bound * 4), *seen = calloc(bound, 4), *cval = calloc(bound, 4), *st = NULL;
+    size_t *def = calloc(bound, sizeof *def), *adef = calloc(bound, sizeof *adef); uint8_t *sc = calloc(bound, 1), *isc = calloc(bound, 1), *wr = calloc(bound, 1);
+    if (!wr || !adef || !set || !bind || !base || !idx || !stack || !seen || !cval || !def || !sc || !isc) goto out;
+    memset(set, 0xff, bound * 4); memset(bind, 0xff, bound * 4);
+    for (size_t i = 5; i < nw;) {
+        uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
+        if (!len || i + len > nw) goto out;
+        if (op == OpDecorate && len >= 4 && w[i + 1] < bound) { if (w[i + 2] == DecBinding) bind[w[i + 1]] = w[i + 3]; else if (w[i + 2] == DecDescriptorSet) set[w[i + 1]] = w[i + 3]; }
+        else if (op == OpVariable && len >= 4 && w[i + 2] < bound) sc[w[i + 2]] = (uint8_t)w[i + 3];
+        else if (op == OpConstant && len == 4 && w[i + 2] < bound) { isc[w[i + 2]] = 1; cval[w[i + 2]] = w[i + 3]; }
+        else if ((op == OpAccessChain || op == OpInBoundsAccessChain) && len >= 5 && w[i + 2] < bound && w[i + 3] < bound) { base[w[i + 2]] = w[i + 3]; idx[w[i + 2]] = w[i + len - 1]; adef[w[i + 2]] = i; }
+        else if (op == OpStore_ && len >= 3 && w[i + 1] < bound && sc[w[i + 1]] == SCFunction) {
+            if (nst == cst) { cst = cst ? cst * 2 : 256; uint32_t *t = realloc(st, cst * 8); if (!t) goto out; st = t; }
+            st[2 * nst] = w[i + 1]; st[2 * nst++ + 1] = w[i + 2]; }
+        else if (op == OpImageWrite_ && len >= 4 && w[i + 1] < bound) wr[w[i + 1]] = 1;
+        // the value operations an index is made of: a load, copies, bit casts and conversions, logic, integer arithmetic, a select, a phi, min / max / clamp
+        if (len >= 4 && w[i + 2] < bound && (op == OpLoad || op == 83 || op == OpBitcast || op == OpExtInst || op == 169 || op == 245 || (op >= 109 && op <= 115) || (op >= 126 && op <= 153) || (op >= 194 && op <= 205))) def[w[i + 2]] = i;
+        i += len;
+    }
+    for (size_t i = 5; c1 && i < nw; i += w[i] >> 16) {   // the words read from c1 at a constant place, as constants: a load of it, or that load's bits
+        uint32_t op = w[i] & 0xffff, len = w[i] >> 16, r = len >= 4 && w[i + 2] < bound ? w[i + 2] : 0, x = r ? w[i + 3] : 0;
+        if (!r || x >= bound) continue;
+        if (op == OpBitcast && isc[x] == 2) { isc[r] = 2; cval[r] = cval[x]; }
+        if (op != OpLoad || !adef[x]) continue;
+        const uint32_t *a = w + adef[x]; uint32_t b = a[3];
+        if (a[0] >> 16 != 7 || sc[b] != SCUniform || set[b] != draw_set || bind[b] != c1_bind || a[4] >= bound || a[5] >= bound || a[6] >= bound || isc[a[4]] != 1 || cval[a[4]] || isc[a[5]] != 1 || isc[a[6]] != 1) continue;
+        size_t o = (size_t)cval[a[5]] * 16 + (size_t)cval[a[6]] * 4;
+        if (cval[a[5]] < 4096 && cval[a[6]] < 4 && o + 4 <= c1_len) { memcpy(&cval[r], c1 + o, 4); isc[r] = 2; }
+    }
+#define OP_(x) ((x) < bound && def[x] ? w[def[x]] & 0xffff : 0)
+#define ARG_(x, k) w[def[x] + 3 + (k)]
+    uint32_t turn = 0;
+    for (size_t i = 5; i < nw; i += w[i] >> 16) if ((w[i] & 0xffff) == OpLoad && w[i] >> 16 >= 4 && w[i + 2] < bound && w[i + 3] < bound && wr[w[i + 2]]) wr[w[i + 3]] |= 2;   // (the pointer a written image is loaded through)
+    for (size_t i = 5; i < nw; i += w[i] >> 16) {
+        uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
+        if ((op != OpAccessChain && op != OpInBoundsAccessChain) || len < 5 || w[i + 3] >= bound || set[w[i + 3]] != pool_set || bind[w[i + 3]] != pool_binding || w[i + 4] >= bound || w[i + 2] >= bound || (written && !(wr[w[i + 2]] & 2))) continue;
+        size_t ns = 0; int found = 0; turn++;
+        seen[w[i + 4]] = turn; stack[ns++] = w[i + 4];
+        while (ns) {
+            uint32_t v = stack[--ns]; size_t d = def[v]; if (!d) continue;
+            uint32_t o = w[d] & 0xffff, l = w[d] >> 16;
+#define PUSH_(x) do { uint32_t x_ = (x); if (x_ < bound && seen[x_] != turn) { seen[x_] = turn; stack[ns++] = x_; } } while (0)
+            if (o == OpLoad) {
+                uint32_t ptr = w[d + 3], b = ptr; while (b < bound && base[b]) b = base[b];
+                if (b >= bound) continue;
+                if (sc[b] == SCFunction && b == ptr) { for (size_t k = 0; k < nst; k++) if (st[2 * k] == b) PUSH_(st[2 * k + 1]); continue; }
+                if ((sc[b] != SCStorageBuffer && sc[b] != SCUniform) || set[b] != draw_set || bind[b] > 0xffff || !idx[ptr]) continue;
+                uint32_t x = idx[ptr], off = 0; int ok = 0;
+                while (OP_(x) == OpBitcast) x = ARG_(x, 0);
+                if (OP_(x) == OpShiftRightLogical_ && ARG_(x, 1) < bound && isc[ARG_(x, 1)] && cval[ARG_(x, 1)] == 2) { x = ARG_(x, 0); while (OP_(x) == OpBitcast) x = ARG_(x, 0);
+                    uint32_t rb = OP_(x) == OpISub_ ? ARG_(x, 1) : 0; while (OP_(rb) == OpBitcast) rb = ARG_(rb, 0);
+                    int masked = 0; if (OP_(rb) == OpBitwiseAnd_) for (uint32_t k = 0; k < 2; k++) masked |= ARG_(rb, k) < bound && isc[ARG_(rb, k)] && cval[ARG_(rb, k)] == (uint32_t)-64;
+                    if (masked) for (uint32_t a = ARG_(x, 0), step = 0; step < 32; step++) {   // the constants added on the way back to the loaded address
+                        uint32_t oa = OP_(a), c = 0;
+                        if (oa == OpBitcast || oa == 83) { a = ARG_(a, 0); continue; }
+                        if (oa == OpIAdd_) { c = ARG_(a, 1); uint32_t y = ARG_(a, 0); if (c >= bound || !isc[c]) { uint32_t t = c; c = y; y = t; } if (c >= bound || !isc[c]) break; off += cval[c]; a = y; continue; }
+                        if (oa != OpLoad) break;
+                        uint32_t v1 = ARG_(a, 0); if (v1 >= bound) break;
+                        if (sc[v1] != SCFunction) { ok = 1; break; }
+                        size_t one = nst; int many = 0; for (size_t k = 0; k < nst; k++) if (st[2 * k] == v1) { many |= one != nst && st[2 * one + 1] != st[2 * k + 1]; one = k; }
+                        if (one == nst || many) break;
+                        a = st[2 * one + 1]; } }
+                if (!ok || off > 1020 || off & 3) continue;
+                uint32_t e = bind[b] << 8 | off / 4; int k = 0; while (k < na && at[k] != e) k++;
+                if (k == na) { if (na == cap) continue; at[na++] = e; }
+                if (per && k < 64) per[w[i + 2]] |= 1ull << k;
+                found = 1; continue;
+            }
+            for (uint32_t k = o == OpExtInst ? 5 : o == OpSelect_ ? 4 : 3; k < l; k += o == 245 ? 2 : 1) PUSH_(w[d + k]);
+#undef PUSH_
+        }
+        *left += !found;
+    }
+#undef OP_
+#undef ARG_
+    rc = na;
+out:
+    free(set); free(bind); free(base); free(idx); free(stack); free(seen); free(cval); free(st); free(def); free(adef); free(sc); free(isc); free(wr);
+    return rc;
+}
+int vka_spv_img_pool_src(const uint32_t *w, size_t nw, uint32_t pool_set, uint32_t pool_binding, int written, uint32_t draw_set, const uint8_t *c1, size_t c1_len, uint32_t c1_bind, uint32_t *at, int cap, int *left) {
+    return pool_src(w, nw, pool_set, pool_binding, written, draw_set, c1, c1_len, c1_bind, at, cap, left, NULL);
+}
+// Textures and images a module picks at run time, retyped where the handle's word names an integer texture (The Witcher 3's ambient occlusion: XeGTAO keeps its term in an R8_UINT
+// image, so a store of the value's bits as a float wrote 0 and every shadow lost its sky light). words[k] is a handle's storage buffer word as vka_spv_img_pool_src names it,
+// cls[k] its texture's class now (0 float, 1 uint, 2 int); the first n_tex are the sampled pool's (binding tex_binding), the rest the image pool's (img_binding)
+uint32_t *vka_spv_pool_retype(const uint32_t *w, size_t nw, uint32_t pool_set, uint32_t tex_binding, uint32_t img_binding, uint32_t draw_set, const uint8_t *c1, size_t c1_len, uint32_t c1_bind,
+                              const uint32_t *words, const uint8_t *cls, int n_tex, int n, size_t *out_nw, char *err, size_t errn) {
+    err[0] = 0;
+    if (nw < 5 || w[0] != 0x07230203 || w[3] > (1u << 22)) { snprintf(err, errn, "not SPIR-V"); return NULL; }
+    uint32_t bound = w[3], *o = NULL; uint64_t *per = calloc(bound, 8); uint8_t *site = calloc(bound, 1); int any = 0;
+    if (!per || !site) { snprintf(err, errn, "out of memory"); goto out; }
+    for (int p = 0; p < 2; p++) {
+        uint32_t at[64]; int left = 0, a = p ? n_tex : 0, b = p ? n : n_tex;
+        if (a == b) continue;
+        memset(per, 0, bound * 8ull);
+        int na = pool_src(w, nw, pool_set, p ? img_binding : tex_binding, 0, draw_set, c1, c1_len, c1_bind, at, 64, &left, per);
+        for (uint32_t id = 0; na > 0 && id < bound; id++) if (per[id]) {
+            int c = -1;
+            for (int k = 0; k < na; k++) if (per[id] >> k & 1) { int x = 0; for (int j = a; j < b; j++) if (words[j] == at[k]) x = cls[j]; c = c < 0 || c == x ? x : 0; }
+            if (c > 0) { site[id] = (uint8_t)c; any = 1; }
+        }
+    }
+    if (any) o = img_retype(w, nw, 0, 0, 0, site, out_nw, err, errn);
+out:
+    free(per); free(site); return o;
 }
 
 // A pixel shader's colour outputs by location: the components it can write (bit c of comp[loc], loc < 8), for the colour write mask (vka_draw.c). A whole-variable store

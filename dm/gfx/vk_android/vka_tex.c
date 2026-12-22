@@ -5387,6 +5387,43 @@ void vka_tex_img_pool_words(VkCommandBuffer cb, const uint32_t *wd, size_t n) { 
 // runs once (Kirby Air Riders bakes each menu's vertex lighting with compute dc18 in one frame, its light textures read through the pool: 2D arrays the bake reads nowhere
 // else) keeps that 0 for good. Before such a dispatch, the words of its uniform buffers that name a registered sampled texture with a registered sampler and a null slot get
 // their image made and their slot written now (update-after-bind), as vka_tex_null_flush does. A word that only looks like a handle makes an image the game also registered
+// The same for handles a shader of any stage loads from a storage buffer (NVN2 bindless: The Witcher 3 keeps each pass's texture handles there), from the exact words its module
+// reads (vka_spv_img_pool_src, tex_at). The Witcher 3 bakes its light probes' distances once, on the frame their stored surfaces are first read: zeros stayed for good, and the
+// NaN they made spread through its reflections (each frame blends into the last). A texture that got no image is asked for again after HP_RETRY frames, not at every draw (a try ends
+// the open pass). Handles the GPU writes in the same submission stay unknown here (gw_overlay clears them): the pool-read feedback still makes those images after the first read
+enum { HP_RETRY = 30 };
+static struct { uint32_t serial, frame; } g_hp_fail[1 << 20];   // by texture ID (20 bits), under g_tmu: the texture whose try gave no image, and when
+static int hp_wanted(uint32_t w) {   // g_tmu held: word w names a registered texture whose slot holds the null view and that has no image
+    uint32_t id = w & 0xFFFFFu, sid = w >> 20;
+    if (!id || id >= (uint32_t)g_ntreg || id >= g_ntex_slots || sid >= (uint32_t)g_nsreg || sid >= g_nsamp_slots) return 0;
+    if (!(g_pfb_st[id] & PFB_NULL) || g_treg[id].img || !g_treg[id].t.serial || !g_treg[id].t.mem) return 0;
+    if (g_hp_fail[id].serial == (uint32_t)g_treg[id].t.serial && (uint32_t)vka_frame() - g_hp_fail[id].frame < HP_RETRY) return 0;
+    return !treg_dead((int)id, &g_treg[id]);
+}
+int vka_tex_pool_missing(const uint64_t *addr, int n, uint32_t *words) {   // the recording thread, no lock held; n up to 48
+    uint32_t wd[48][16]; uint64_t line[48], lo = UINT64_MAX, hi = 0; uint8_t of[48]; int nl = 0, m = 0;
+    if (n > 48) n = 48;
+    for (int i = 0; i < n; i++) {   // the cache lines the words are in
+        uint64_t b = addr[i] & ~63ull; int k = 0; while (k < nl && line[k] != b) k++;
+        if (k == nl) line[nl++] = b;
+        of[i] = (uint8_t)k;
+    }
+    uint64_t nvn_sparse_resolve(uint64_t a, uint64_t n);   // a sparse virtual pool's address has no CPU mapping on Android: the physical memory behind it is read (as vka_draw.c cpu_read)
+    for (int k = 0; k < nl; k++) { uint64_t ph = nvn_sparse_resolve(line[k], 64); if (ph) line[k] = ph; if (line[k] < lo) lo = line[k]; if (line[k] + 64 > hi) hi = line[k] + 64; }
+    uint64_t done = vka_done();
+    for (int k = 0; k < nl; k++) gw_base((uint8_t *)wd[k], line[k], 64, done);
+    pthread_mutex_lock(&g_tmu);
+    if (!g_set || !g_pfb_st) { pthread_mutex_unlock(&g_tmu); return 0; }
+    int pend = 0; for (int i = 0; i < g_ngw && !pend; i++) pend = g_gw[i].lo < hi && g_gw[i].hi > lo && !(g_gw[i].fence && g_gw[i].fence <= done);
+    for (int k = 0; pend && k < nl; k++) { uint64_t retry = UINT64_MAX; gw_overlay(line[k], 64, (uint8_t *)wd[k], done, &retry); }
+    for (int i = 0; i < n; i++) {
+        uint32_t w = wd[of[i]][(addr[i] & 63) / 4]; if (!hp_wanted(w)) continue;
+        int k = 0; while (k < m && words[k] != w) k++;
+        if (k == m) words[m++] = w;
+    }
+    pthread_mutex_unlock(&g_tmu);
+    return m;
+}
 void vka_tex_handle_prefetch(VkCommandBuffer cb, const uint32_t *wd, size_t n) {   // the recording thread, before the dispatch; no lock held
     if (!cb || !n) return;
     pthread_mutex_lock(&g_tmu);
@@ -5398,14 +5435,14 @@ void vka_tex_handle_prefetch(VkCommandBuffer cb, const uint32_t *wd, size_t n) {
         if (!(g_pfb_st[id] & PFB_NULL) || g_treg[id].img || !g_treg[id].t.serial || !g_treg[id].t.mem) continue;   // (no sampler check: the word may hold the ID alone, Kirby's bake ORs in the sampler from another word)
         if (treg_dead((int)id, &g_treg[id])) continue;
         g_pfb_st[id] |= PFB_WANT;
-        VkWriteDescriptorSet w; VkDescriptorImageInfo ii; uint64_t ser = 0;
-        write_tex((int)id, cb, &w, &ii, &ser);   // (lets g_tmu go while it makes the image)
+        VkWriteDescriptorSet w; VkDescriptorImageInfo ii; uint64_t ser = 0; uint32_t tried = (uint32_t)g_treg[id].t.serial;
+        write_tex((int)id, cb, &w, &ii, &ser);   // (lets g_tmu go while it makes the image: the ID may name another texture afterwards)
         if (ii.imageView && ser && slot_put_locked(0, (int)id, ii.imageView, ser, 2)) {
             made++; g_hp_made++;
-            if (nl < 16) { nl++; VLOGQ(pool, "handle table: texture ID %u serial %llu %ux%ux%u format %#x made before a compute pass read it through the pool (%llu so far; DM_VK_POOL_HANDLES=0 off)",
+            if (nl < 16) { nl++; VLOGQ(pool, "handle table: texture ID %u serial %llu %ux%ux%u format %#x made before a shader reads it through the pool (%llu so far; DM_VK_POOL_HANDLES=0 off)",
                                       id, (unsigned long long)ser, g_treg[id].t.d.width, g_treg[id].t.d.height, g_treg[id].t.d.depth, g_treg[id].t.d.format, (unsigned long long)g_hp_made); }
             pthread_mutex_unlock(&g_tmu); w.pImageInfo = &ii; vk.vkUpdateDescriptorSets(V.dev, 1, &w, 0, NULL); pthread_mutex_lock(&g_tmu);
-        }
+        } else if (id < sizeof g_hp_fail / sizeof *g_hp_fail) { g_hp_fail[id].serial = tried; g_hp_fail[id].frame = (uint32_t)vka_frame(); }
     }
     pthread_mutex_unlock(&g_tmu);
 }
@@ -6235,6 +6272,42 @@ static VkImageView id_view(int id, VkCommandBuffer cb, uint8_t dim, int storage,
         vk.vkUpdateDescriptorSets(V.dev, 1, &wr, 0, NULL);
     }
     return vw;
+}
+// Images picked at run time that the game registered as textures (DM_VK_IMG_POOL_TEX, live, default 1): image and texture handles index one pool, so a game may name in an
+// image handle an ID it gave nvnTexturePoolRegisterTexture only. The Witcher 3 registers no image at all: its lighting passes wrote the null view and the scene stayed
+// black. addr is the word the shader loads the handle from (vka_spv_img_pool_src). The slot is written with a storage view of the
+// texture's image when it holds another one. Only what a storage image can be: 2D, one texel a block, colour, one sample
+vka_img *vka_tex_img_pool_tex(VkCommandBuffer cb, uint64_t addr) {   // the recording thread, before the dispatch; no lock held. NULL: no such handle there
+    uint32_t wd[16]; uint64_t base = addr & ~63ull, retry = UINT64_MAX; vka_fmt f;
+    pthread_mutex_lock(&g_tmu);
+    uint64_t done = vka_done(); gw_base((uint8_t *)wd, base, sizeof wd, done); gw_overlay(base, sizeof wd, (uint8_t *)wd, done, &retry);
+    uint32_t id = wd[(addr - base) / 4] & 0xfffff; int ok = 0;
+    if (id && g_set && id < (uint32_t)g_ntreg && id < g_nimg_slots && !g_treg[id].img && g_treg[id].t.serial) {
+        const treg_ent *e = &g_treg[id]; int tgt = e->has_v && e->v.set_target ? e->v.target : e->t.d.target;
+        ok = tgt == NVN_TEXTURE_TARGET_2D && e->t.d.samples <= 1 && vka_fmt_of(e->has_v && e->v.set_format ? e->v.format : e->t.d.format, &f) && f.bw == 1 && f.bh == 1 && f.kind <= 2;
+    }
+    pthread_mutex_unlock(&g_tmu);
+    if (!ok) return NULL;
+    // The view is of the texture's own class: the shader's variant reads and writes an integer one as integers (vka_draw.c pool_masks). DM_VK_POOL_RETYPE=0: a float view of the same size
+    uint8_t dim = (uint8_t)(1 | (VKA_ENV("DM_VK_POOL_RETYPE", 1) ? f.kind == 1 ? DMSH_VK_DIM_UINT : f.kind == 2 ? DMSH_VK_DIM_SINT : 0 : 0));   // (1: 2D)
+    vka_img *im = NULL; VkImageView v = id_view((int)id, cb, dim, VKA_VIEW_STORAGE, &im, VK_FORMAT_UNDEFINED, NULL, NULL);
+    if (!v || !im) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VRED("image table: ID %u (format %#x) is named by a shader's image handle and no storage view of it can be made: what is written there is lost", id, (unsigned)f.vk); return NULL; }
+    pthread_mutex_lock(&g_tmu); int put = slot_put_locked(2, (int)id, v, im->serial, 1); pthread_mutex_unlock(&g_tmu);
+    if (put) {
+        VkDescriptorImageInfo di = {VK_NULL_HANDLE, v, VK_IMAGE_LAYOUT_GENERAL};
+        VkWriteDescriptorSet w = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = g_set, .dstBinding = 2, .dstArrayElement = id, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .pImageInfo = &di};
+        vk.vkUpdateDescriptorSets(V.dev, 1, &w, 0, NULL);
+        static _Atomic int n; if (atomic_fetch_add(&n, 1) < 64) VLOGQ(pool, "image table: ID %u, a texture registration, is written by a shader: serial %llu %ux%u VkFormat %d", id, (unsigned long long)im->serial, im->w, im->h, (int)im->f.vk);
+    }
+    return im;
+}
+int vka_tex_img_handle(uint64_t addr) {   // the registered texture ID the handle at guest address addr names, 0 = none
+    uint32_t wd[16]; uint64_t base = addr & ~63ull, retry = UINT64_MAX;
+    pthread_mutex_lock(&g_tmu);
+    uint64_t done = vka_done(); gw_base((uint8_t *)wd, base, sizeof wd, done); gw_overlay(base, sizeof wd, (uint8_t *)wd, done, &retry);
+    uint32_t id = wd[(addr & 63) / 4] & 0xfffff; if (id >= (uint32_t)g_ntreg || !g_treg[id].t.serial) id = 0;
+    pthread_mutex_unlock(&g_tmu);
+    return (int)id;
 }
 vka_img *vka_tex_id_img(int id, VkCommandBuffer cb) {   // the image of texture ID id (DM_VK_NANSCAN), NULL = none
     pthread_mutex_lock(&g_tmu);

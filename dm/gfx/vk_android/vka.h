@@ -593,6 +593,9 @@ VkImageView vka_tex_id_view(int id, VkCommandBuffer cb, uint8_t dim, int storage
 void vka_tex_id_desc(int id, char *b, size_t n);
 int vka_tex_handle_words(uint64_t addr, uint32_t *words, size_t n);   // 0 if the compute pass already scanned these words in this submission
 void vka_tex_img_pool_use(VkCommandBuffer cb);   // a shader that indexes the image pool is bound (vka_tex.c "Images picked at run time"); cb: outside a pass, or VK_NULL_HANDLE
+int vka_tex_pool_missing(const uint64_t *addr, int n, uint32_t *words);   // how many of the handles at these addresses name a texture whose pool slot still holds the null view (DM_VK_POOL_HANDLES), their words into words
+int vka_tex_img_handle(uint64_t addr);   // the registered texture ID the handle at addr names, 0 = none
+vka_img *vka_tex_img_pool_tex(VkCommandBuffer cb, uint64_t addr);   // DM_VK_IMG_POOL_TEX: the texture an image handle at addr names, given its image table slot
 int vka_tex_img_pool_left(void);   // images the table has no room for: their IDs are looked for in the dispatch's buffers
 void vka_tex_img_pool_words(VkCommandBuffer cb, const uint32_t *words, size_t n);
 void vka_tex_handle_prefetch(VkCommandBuffer cb, const uint32_t *words, size_t n);
@@ -667,6 +670,9 @@ typedef struct vka_shader {
     uint64_t chash;                     // its library entry's hash (vka_shlib_entry_hash), for the pipeline cache's stamp (vka_pso.c); 0 = not in the library
     vkrs_fb rs_fb;                      // PEANUTS (350): the 2D textures it fetches from or sizes by pixel (vkrs_spv_scan): the ones rs_fetch_fix brings to one scale
     uint8_t rs_fetch;                   // PEANUTS (350): it reads the support buffer's render_scale[1 + i], read only while DM_RES_SCALE is on
+    uint8_t n_tex_at; uint32_t tex_at[48];   // the same for the textures it samples through the pool table, every stage (their images are made before it runs: vka_tex_handle_prefetch)
+    uint8_t n_im_at, pool_rt; uint32_t im_at[16];   // the words of every image handle it picks at run time, read or written; pool_rt: all its textures and images are picked at run time, so its retype masks name tex_at (bits 0-47) and im_at (48-63)
+    uint8_t n_img_at; uint32_t img_at[16];   // a compute shader that picks its images at run time: the storage buffer words its image handles come from (binding << 8 | byte offset / 4: vka_spv_img_pool_src)
 } vka_shader;
 // An instanced variant's key (vka_draw.c's instanced runs): its base shader's key XOR this. It is no key of the shader library, and the variant depends on the uniform
 // binding it was made for, which a pipeline key does not record: the prewarm list records the base key and the binding instead (pwrec.inst)

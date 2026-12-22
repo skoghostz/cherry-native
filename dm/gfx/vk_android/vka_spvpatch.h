@@ -60,6 +60,10 @@ uint32_t *vka_spv_bary_flatten(const uint32_t *w, size_t nw, size_t *out_nw, cha
 uint32_t *vka_spv_cs_pad_wave(const uint32_t *w, size_t nw, uint32_t min_invocations, size_t *out_nw, char *err, size_t errn);
 // A pixel shader's colour outputs: the components each location's stores can write (bit c of comp[loc]), for the colour write mask: 0, or -1 when the module is not read
 int vka_spv_fout_comps(const uint32_t *w, size_t nw, uint8_t comp[8]);
+// Textures and images picked at run time, retyped where their handle names an integer texture (vka_spvpatch.c): a malloc'd copy (*out_nw words); NULL with err empty: nothing to do
+uint32_t *vka_spv_pool_retype(const uint32_t *w, size_t nw, uint32_t pool_set, uint32_t tex_binding, uint32_t img_binding, uint32_t draw_set, const uint8_t *c1, size_t c1_len, uint32_t c1_bind,
+                              const uint32_t *words, const uint8_t *cls, int n_tex, int n, size_t *out_nw, char *err, size_t errn);
+int vka_spv_img_pool_src(const uint32_t *w, size_t nw, uint32_t pool_set, uint32_t pool_binding, int written, uint32_t draw_set, const uint8_t *c1, size_t c1_len, uint32_t c1_bind, uint32_t *at, int cap, int *left);   // the storage buffer words image table handles are loaded from
 // Texture-use feedback for the texture pool (vka_spvpatch.c vka_spv_pool_fb): before each read of the pool (a one-index access chain into the sampled-image array at set
 // `set` binding `tex_binding`) the module sets bit (id & 31) of word id >> 5 of a storage buffer at set `fb_set` binding `fb_binding`, id the index's low 20 bits: an atomic
 // OR when a load finds the bit clear. flags: VKA_PFB_VTX_STORES (the device has vertexPipelineStoresAndAtomics: vertex, tessellation and geometry modules may take it),
