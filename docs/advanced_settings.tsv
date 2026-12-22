@@ -913,6 +913,8 @@ DM_VK_SWAP_IMAGES	developer	Graphics			text			both
 DM_VK_SWAP_RB	developer	Diagnostics			text			both							
 DM_VK_SYNCLOG	developer	Diagnostics			text			both							
 DM_VK_TBUF	developer	Graphics			text			both							
+DM_VK_TBUF_IMAGES	developer	Diagnostics			text			both							
+DM_VK_TBUF_IMAGES_MB	developer	Memory			text			both							
 DM_VK_TBUF_RECOPY	developer	Diagnostics			text			both							
 DM_VK_TESS_MODES	developer	Graphics			text			both							
 DM_VK_TEST_HANG	developer	Diagnostics			text			both							

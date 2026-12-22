@@ -507,6 +507,8 @@
     X(DM_VK_SYNCLOG,             0, live, sync, "64", 0, "=<n>: logs the game's next n waits together with each submission's recording and queueing times and timestamp...") \
     X(DM_VK_TAKEOVER_LOG,        64, live, tex, "64", 1, "=<n> (default 64, so on in play): lines for each texture that takes over a GPU-drawn image") \
     X(DM_VK_TBUF,                1, restart, tex, "", 0, "0: binds no buffer texture (as before 2026-11-13: texel buffers and buffer textures read as images are null,...") \
+    X(DM_VK_TBUF_IMAGES,         4096, live, tex, "", 0, "=<n>: the most images of buffer textures kept, 1 to 4096 (256 before); none read in the current frame goes") \
+    X(DM_VK_TBUF_IMAGES_MB,      VKS_AT_USE, live, tex, "", 0, "=<MiB>: the most memory the images of buffer textures hold (256, 128 with RAM saver, 64 with Strong); the ones read in this frame or the one before stay over it") \
     X(DM_VK_TBUF_RECOPY,         0, live, tex, "", 0, "1: every dispatch copies the buffer textures it reads as images again from guest memory, to tell a copy that...") \
     X(DM_VK_TESS,                1, live, draw, "", 0, "0: skips patch draws; 1: draws patches with the recorded size and both tessellation stages") \
     X(DM_VK_TESS_MODES,          1, live, draw, "", 0, "0: a patch draw of a Switch 2 game keeps its evaluation module's own domain, spacing and winding (triangles); 1: the program's") \

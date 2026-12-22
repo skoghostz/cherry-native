@@ -139,7 +139,7 @@ __attribute__((visibility("default"))) void nxhost_skip_status(char *buf, size_t
 void mtl_set_frame(uint64_t f) {
     g_frame = f; vka_ctl_frame(f);
     { if (atomic_load_explicit(&vka_synclog_n, memory_order_relaxed) > 0) VLOG("sync frame %llu begins at %.2f ms", (unsigned long long)f, (now_ns() % 1000000000000ull) / 1e6); }
-    skipwarn_frame(f); vka_tex_diag_frame();
+    skipwarn_frame(f); vka_tex_diag_frame(); vka_tbuf_frame(f);
     static uint64_t f0, d0, rp0, b0, ub0, s0, r0, o0, pc0, ch0;
     int on = VKA_ENV("DM_VK_STATS", 1) != 0;
     if (on && f - f0 >= 300) {

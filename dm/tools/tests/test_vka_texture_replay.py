@@ -1912,6 +1912,7 @@ int main(void) {
 #include <vulkan/vulkan_core.h>
 #include "dmsh_abi_vk.h"
 #define NIMG 2
+#define NBUCKET 4096
 #define vka_frame() 9u
 #define tbuf_mode() 1
 #define vka_tex_id_is_buffer(id) ((id) == 7)
@@ -1921,7 +1922,9 @@ typedef struct { struct { VkFormat view; } f; int format; unsigned elems; uint64
 static tb_t tex = {{VK_FORMAT_R32_UINT}, 13, 16, 0x1000, 64};
 static int tb_of(int id, tb_t *t) { *t = tex; return id == 7; }
 """
-        code += part("typedef struct { uint64_t addr, bytes, last, copied_frame;", "static void destroy_img")
+        vka_h = (DM / "gfx/vk_android/vka.h").read_text()
+        code += vka_h[vka_h.index("typedef struct { VkDeviceMemory dm;"):].split("\n", 1)[0] + "\n"   # vka_imem: an image's memory
+        code += part("typedef struct { uint64_t addr, bytes, last, copied_frame;", "static void img_free")
         code += part("static int shape(", "static timg *img_make")
         code += part("int vka_tbuf_pending(", "void vka_tbuf_refresh(")
         code += part("VkImageView vka_tbuf_image_view_format(", "VkImageView vka_tbuf_image_view(")
@@ -1931,6 +1934,7 @@ int main(void) {
     assert(vka_tbuf_pending(7, 1));
     g_i[0] = (timg){.addr=tex.addr, .bytes=tex.bytes, .elems=tex.elems, .format=tex.format,
                     .is2d=1, .copied_frame=vka_frame(), .v=(VkImageView)(uintptr_t)3};
+    img_link(0);
     g_ni = 1;
     for (unsigned i = 0; i < sizeof dims / sizeof *dims; i++) {
         VkFormat fmt;
@@ -1941,6 +1945,161 @@ int main(void) {
     vka_tbuf_wrote(tex.addr + tex.bytes, 4); assert(!vka_tbuf_pending(7, 1));
     vka_tbuf_wrote(tex.addr + 4, 4); assert(vka_tbuf_pending(7, dims[1]));
     tex.format++; assert(!vka_tbuf_image_view_format(7, dims[1], NULL));
+}
+"""
+        run_fixture(code)
+
+    def test_buffer_images_drop_move_and_limits(self):
+        """A dropped image's slot goes to the last one; the limits by count and by bytes take the longest unread; idle images go with no new one made; the memory is the shared image memory's"""
+        tbuf = (DM / "gfx/vk_android/vka_tbuf.c").read_text()
+        vka_h = (DM / "gfx/vk_android/vka.h").read_text()
+
+        def part(first, end, text=tbuf):
+            start = text.index(first)
+            return text[start:text.index(end, start)]
+
+        code = r"""
+#include <assert.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdlib.h>
+#include <string.h>
+#include <vulkan/vulkan_core.h>
+#include "dmsh_abi_vk.h"
+enum { ROW = 16384, NIMG = 8, NBUCKET = 4096, IDLE = 300, MAXH = 64 };
+#define MIB (1ull << 20)
+static uint64_t frame;
+static int max_images = NIMG, max_mb = 1024, reds;
+static int env(const char *k, int d) { return !strcmp(k, "DM_VK_TBUF_IMAGES") ? max_images : !strcmp(k, "DM_VK_TBUF_IMAGES_MB") ? max_mb : d; }
+#define VKA_ENV(k, d) env(k, d)
+#define VRED(...) assert(0)
+#define VRED_ONCE(...) (reds++)
+#define VLOGQ(...) ((void)0)
+#define vka_frame() frame
+#define tbuf_mode() 1
+#define vka_tex_id_is_buffer(id) 1
+#define vka_ub_overlaps(a,n) 0
+#define vka_barrier(cb) ((void)0)
+#define not_placed(...) assert(0)
+#define vka_mem_type(...) 0u
+#define vka_fence_last() 7
+static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
+typedef struct { VkFormat vk, view; uint32_t bpb; } fmt_t;
+typedef struct { int id, format; uint64_t addr, bytes; uint32_t elems; fmt_t f; } tb_t;
+// texture ID k: 16 * k texels at 0x10000 * k, an image whose memory is k MiB
+static int tb_of(int id, tb_t *t) { *t = (tb_t){id, 13, 0x10000ull * (unsigned)id, 64ull * (unsigned)id, 16u * (unsigned)id, {VK_FORMAT_R32_UINT, VK_FORMAT_R32_UINT, 4}}; return 1; }
+static uint64_t vka_addr_run(uint64_t a, uint64_t n, VkBuffer *b, VkDeviceSize *o) { *b = VK_NULL_HANDLE; *o = 0; return n; }
+static struct { VkDevice dev; struct { struct { uint32_t maxImageDimension1D, maxImageDimension2D; } limits; } props; } V = {.props.limits = {16384, 16384}};
+static uintptr_t made; static uint64_t size_of[MAXH], held, short_by, spare_mib, after_fence; static int gone[MAXH], binds, no_mem;
+static VkResult create_image(VkDevice d, const VkImageCreateInfo *c, const VkAllocationCallbacks *a, VkImage *o) {
+    made++; assert(made < MAXH); size_of[made] = c->extent.width / 16 * MIB - short_by; *o = (VkImage)made; return VK_SUCCESS;
+}
+static void requirements(VkDevice d, VkImage i, VkMemoryRequirements *r) { *r = (VkMemoryRequirements){size_of[(uintptr_t)i], 4096, 1}; }
+static VkResult create_view(VkDevice d, const VkImageViewCreateInfo *c, const VkAllocationCallbacks *a, VkImageView *o) { *o = (VkImageView)c->image; return VK_SUCCESS; }
+static void destroy_view(VkDevice d, VkImageView v, const VkAllocationCallbacks *a) { assert(!gone[(uintptr_t)v]); }
+static void destroy_image(VkDevice d, VkImage i, const VkAllocationCallbacks *a) { assert(!gone[(uintptr_t)i]); gone[(uintptr_t)i] = 1; }
+static void barrier(VkCommandBuffer cb, VkPipelineStageFlags s, VkPipelineStageFlags t, VkDependencyFlags f, uint32_t nm, const VkMemoryBarrier *m, uint32_t nb, const VkBufferMemoryBarrier *b,
+                    uint32_t ni, const VkImageMemoryBarrier *i) {}
+static void copy(VkCommandBuffer cb, VkBuffer b, VkImage i, VkImageLayout l, uint32_t n, const VkBufferImageCopy *r) {}
+static struct { __typeof__(create_image) *vkCreateImage; __typeof__(requirements) *vkGetImageMemoryRequirements; __typeof__(create_view) *vkCreateImageView; __typeof__(destroy_view) *vkDestroyImageView;
+                __typeof__(destroy_image) *vkDestroyImage; __typeof__(barrier) *vkCmdPipelineBarrier; __typeof__(copy) *vkCmdCopyBufferToImage; }
+    vk = {create_image, requirements, create_view, destroy_view, destroy_image, barrier, copy};
+"""
+        code += part("typedef struct { VkDeviceMemory dm;", "\n", vka_h)
+        code += r"""
+// The shared image memory as its callers see it (vka_imgmem.c): memory of the kind made from the game's storage, given back after vkDestroyImage. An image's memory is
+// a run of 256-byte units in a block, or (spare_mib) an allocation of its own that held another image before and is larger than asked
+static uint64_t holds_of(const vka_imem *m) { return m->blk ? m->units * 256ull : m->size; }
+static VkResult vka_imem_bind_kind(VkImage img, uint32_t type, const VkMemoryRequirements *mr, int kind, vka_imem *m) {
+    memset(m, 0, sizeof *m); assert(!type && !kind && mr->size == size_of[(uintptr_t)img]);
+    m->dm = (VkDeviceMemory)img; m->size = mr->size; binds++;
+    if (spare_mib) { m->size = spare_mib * MIB; spare_mib = 0; } else { m->blk = &binds; m->units = (uint32_t)((mr->size + 255) / 256); }
+    held += holds_of(m); return VK_SUCCESS;
+}
+static void vka_imem_free(vka_imem *m) { if (!m->dm) return; assert(gone[(uintptr_t)m->dm]); held -= holds_of(m); memset(m, 0, sizeof *m); }
+// vka_after: the work waits until the GPU is done (gpu_done)
+static struct { void (*fn)(void *); void *arg; } after[MAXH]; static int nafter;
+static void vka_after(uint64_t fence, void (*fn)(void *), void *arg) { assert(nafter < MAXH); after_fence = fence; after[nafter].fn = fn; after[nafter++].arg = arg; }
+static void gpu_done(void) { for (int i = 0; i < nafter; i++) after[i].fn(after[i].arg); nafter = 0; }
+static void *no_malloc(size_t n) { return no_mem ? NULL : malloc(n); }
+#define malloc(n) no_malloc(n)
+"""
+        code += part("typedef struct { uint64_t addr, bytes, last, copied_frame;", "// DM_VK_TBUF_RECOPY=1")
+        code += "static int g_force;\n"
+        code += part("int vka_tbuf_pending(", "VkImageView vka_tbuf_image_view(")
+        code += r"""
+static timg *img_of(int id) { tb_t t; tb_of(id, &t); return img_find(&t, 1); }
+static void read_tex(int id) {   // as a draw: the copy when one is pending, then the view
+    if (vka_tbuf_pending(id, 1)) vka_tbuf_refresh(id, 1, (VkCommandBuffer)(uintptr_t)1);
+    const timg *x = img_of(id); assert(x && vka_tbuf_image_view_format(id, 1, NULL) == (VkImageView)x->img);
+}
+static void no_image(int id) {   // a draw of a texture that gets no image: nothing is made, and its slot reads nothing
+    uintptr_t was = made;
+    if (vka_tbuf_pending(id, 1)) vka_tbuf_refresh(id, 1, (VkCommandBuffer)(uintptr_t)1);
+    assert(!vka_tbuf_image_view_format(id, 1, NULL) && !img_of(id) && made == was);
+}
+static void holds(const char *ids, uint64_t mib) {   // the list is these textures' images, each found by the hash, and the byte total is what their memory holds
+    uint64_t sum = 0;
+    assert(g_ni == (int)strlen(ids));
+    for (int i = 0; i < g_ni; i++) { const timg *x = img_of(ids[i] - '0'); assert(x); sum += holds_of(&x->m); }
+    assert(sum == mib * MIB && g_ibytes == sum);
+}
+int main(void) {
+    for (int k = 1; k <= 5; k++) { frame = 1000 + (unsigned)k; read_tex(k); }   // five images, read in frames 1001 to 1005
+    holds("12345", 15); assert(binds == 5 && held == 15 * MIB);
+    // no memory for the record its destruction waits in: the image stays
+    no_mem = 1; img_drop(1); no_mem = 0;
+    holds("12345", 15); assert(img_of(2) == &g_i[1] && !nafter && held == 15 * MIB);
+    // dropped: the last image takes the slot, and the hash still finds each one
+    img_drop(1);
+    holds("1345", 13); assert(!img_of(2) && img_of(1) == &g_i[0] && img_of(5) == &g_i[1] && img_of(3) == &g_i[2] && img_of(4) == &g_i[3]);
+    assert(held == 15 * MIB); gpu_done(); assert(held == 13 * MIB);   // its memory goes back once the GPU is done, after its image
+    // a GPU write into the moved image's memory marks it at its new slot
+    vka_tbuf_wrote(0x50000 + 8, 4);
+    assert(g_i[1].dirty && !g_i[0].dirty && !g_i[2].dirty && !g_i[3].dirty && vka_tbuf_pending(5, 1));
+    // the limit by count, lowered live: the longest unread goes (texture 1, read in frame 1001), and the next one for a new image (texture 3)
+    max_images = 3; frame = 1006; read_tex(5);
+    holds("345", 12);
+    frame = 1007; read_tex(6);
+    holds("456", 15); gpu_done(); assert(held == 15 * MIB);
+    // over the count none read in this frame goes: with the list full of them a new image is not made (one line in the log)
+    read_tex(4); read_tex(5); no_image(7);
+    holds("456", 15); assert(reds == 1);
+    // in the next frame the list is full of images read in the frame before: the new image is made and one of those goes (texture 4), so a frame can read as many
+    // images as the list holds, all at new addresses
+    frame = 1008; read_tex(7);
+    holds("567", 18); assert(reds == 1);
+    read_tex(5); read_tex(6); no_image(4);   // (and again none read in this frame)
+    holds("567", 18); assert(reds == 2);
+    frame = 1009; read_tex(5); read_tex(7); frame = 1010; read_tex(7);   // (texture 6 is now the longest unread, then 5)
+    // the limit by bytes, 16 MiB, lowered live: the longest unread goes (texture 6)
+    max_images = NIMG; max_mb = 16; frame = 1020; read_tex(1);
+    holds("157", 13);
+    // counted as what the memory holds, not as what was asked: 3 MiB less 100 bytes asked would fit, the 4 MiB allocation handed back does not (texture 5 goes)
+    short_by = 100; spare_mib = 4; read_tex(3);
+    holds("137", 12);
+    // over the limit in bytes the images in use stay and the new one is made (one line in the log)
+    read_tex(7); read_tex(8);
+    holds("1378", 20); assert(reds == 3);
+    frame = 1021; read_tex(9);
+    holds("13789", 29); assert(reds == 4);
+    frame = 1022; read_tex(2);   // two frames on they go, the longest unread first, until the limit holds
+    holds("239", 15); assert(reds == 4);
+    gpu_done(); assert(held == 15 * MIB && after_fence == 8);   // (destroyed after the submission being recorded: the last fence reserved + 1)
+    // as a frame begins, with no image made or read: over a limit lowered live the longest unread go, then the ones not read for IDLE frames, every 60 frames
+    uintptr_t was = made; max_mb = 4;
+    no_mem = 1; vka_tbuf_frame(frame = 1100); no_mem = 0; holds("239", 15);   // (no memory for a record: nothing goes, and the sweep ends)
+    vka_tbuf_frame(frame = 1160); holds("2", 2);
+    vka_tbuf_frame(frame = 1219); holds("2", 2);
+    vka_tbuf_frame(frame = 1322); holds("2", 2);   // (read in frame 1022: 300 frames ago, not more)
+    vka_tbuf_frame(frame = 1382); holds("", 0);
+    gpu_done(); assert(!held && made == was && binds == (int)made);
+    // a search that found none to go over the bytes (both were read in this frame or the one before) does not end the one over the count in the same frame
+    max_images = 2; max_mb = 2; frame = 1400; read_tex(1); frame = 1401; read_tex(2);
+    holds("12", 3); assert(reds == 5);
+    read_tex(3);
+    holds("23", 5); assert(reds == 6);
+    gpu_done(); assert(held == 5 * MIB && binds == (int)made);
 }
 """
         run_fixture(code)
