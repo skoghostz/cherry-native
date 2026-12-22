@@ -1472,11 +1472,34 @@ void vka_mem_describe(uint64_t addr, char *out, size_t n) {
         o += (size_t)snprintf(out + o, n - o, "%s[%#lx-%#lx refs %d mem %#llx] ", k == i ? "*" : "", (unsigned long)g_sg[k].lo, (unsigned long)g_sg[k].hi, g_sg[k].refs, (unsigned long long)(uintptr_t)g_sg[k].mem);
     pthread_rwlock_unlock(&g_rw);
 }
+uint64_t nvn_sparse_run(uint64_t addr, uint64_t len, uint64_t *physical);
+uint64_t vka_vwin_run(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *off);
+// nvn_sparse_run, kept per thread while the pools' maps stand (nvn_sparse_gen): it walks the range page by page, and every draw asks for the same streams again
+static uint64_t sparse_run_kept(uint64_t addr, uint64_t len, uint64_t *physical) {
+    enum { SLOTS = 2048 };
+    typedef struct { uint64_t a, n, gen, k, ph; } slot;
+    static _Thread_local slot *c;
+    if (!c && !(c = calloc(SLOTS, sizeof *c))) return nvn_sparse_run(addr, len, physical);
+    uint64_t gen = nvn_sparse_gen() + 1; slot *e = &c[((addr >> 4) ^ (addr >> 15) ^ len * 0x9E3779B1u) % SLOTS];   // (+ 1: an empty slot is generation 0)
+    if (e->a != addr || e->n != len || e->gen != gen) { uint64_t ph = 0, k = nvn_sparse_run(addr, len, &ph); *e = (slot){addr, len, gen, k, ph}; }
+    *physical = e->ph; return e->k;
+}
+enum { VW_LEN_MAX = 256 << 20 };   // a longer range (a stream bound without a size) keeps its first run
 uint64_t vka_addr_run(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *off) {
-    seg_view tmp; const seg_view *g = lookup((uintptr_t)addr, &tmp); uint64_t n = 0;
-    if (!g) { uint64_t ph = nvn_sparse_resolve(addr, 1); if (ph && ph != addr && (g = lookup((uintptr_t)ph, &tmp))) addr = ph; }   // 350: a sparse pool's address (vka_addr)
-    if (g) { n = g->hi - addr; if (n > len) n = len; *buf = g->buf; *off = addr - g->lo + g->head; }
-    if (n < len) { VkBuffer wb; VkDeviceSize wo; if (vka_vwin_run(addr, len, &wb, &wo) == len) { *buf = wb; *off = wo; n = len; } }   // 350: a virtual pool range across physical pools (vka_vwin_run)
+    seg_view tmp; const seg_view *g = lookup((uintptr_t)addr, &tmp); uint64_t n = 0, at = addr, most = len;
+    // A sparse pool's address (350, vka_addr): only the bytes up to the end of its first run follow on in physical memory. Past it the pool goes on elsewhere, and the physical
+    // memory there is another resource's (The Witcher 3 Remastered: vertex streams over two runs of one physical pool drew spikes and stretched meshes, more the longer it ran)
+    if (!g) {
+        uint64_t ph = 0, k = len ? sparse_run_kept(addr, len, &ph) : 0; static _Atomic int split;
+        if (k && ph && (g = lookup((uintptr_t)ph, &tmp))) { at = ph; most = k; }
+        if (g && !VKA_ENV("DM_VK_VSPLIT", 1)) most = len;   // (diagnostic: the whole range taken as following on, as before)
+        if (g && k < len) {   // (counted: how often a range the game binds in one piece is split)
+            int c = atomic_fetch_add(&split, 1) + 1;
+            if (c <= 8 || !(c & (c - 1))) VLOG("virtual pool range %#llx+%#llx: its first run is %#llx bytes (%d such lookups%s)", (unsigned long long)addr, (unsigned long long)len, (unsigned long long)k, c, len > VW_LEN_MAX ? "; bound without a size" : "");
+        }
+    }
+    if (g) { n = g->hi - at; if (n > most) n = most; *buf = g->buf; *off = at - g->lo + g->head; }
+    if (n < len && len <= VW_LEN_MAX) { VkBuffer wb; VkDeviceSize wo; if (vka_vwin_run(addr, len, &wb, &wo) == len) { *buf = wb; *off = wo; n = len; } }   // 350: a virtual pool range of several runs (vka_vwin_run)
     return n;
 }
 
@@ -1505,7 +1528,7 @@ uint64_t nvn_sparse_gen(void);
 void mtl_pool_need(const void *addr, uint64_t len, const char *why);
 enum { VW_MAX = 512, VW_PIECES = 256, VW_GRAN = 65536, VW_ZERO = 1 << 20 };   // (350: Resident Evil 4 used all of 24 in its first gameplay frames)
 typedef struct { uint64_t v, n; VkDeviceMemory mem; VkDeviceSize moff; uint64_t uid; } vpiece;   // uid: the segment's (seg_t; 0: the zeroed memory)
-typedef struct { uint64_t lo, hi; VkBuffer buf; uint64_t sg, sp; int np, real, ready; vpiece p[VW_PIECES]; } vwin;   // (real: the pieces of physical memory, np with the zero ones)
+typedef struct { uint64_t lo, hi; VkBuffer buf; uint64_t sg, sp; int np, real, ready, wide, bad; vpiece p[VW_PIECES]; uint64_t sh, size; int skipped, logged; } vwin;   // (real: the pieces of physical memory, np with the zero ones; sh, size, skipped: vw_plan)
 static vwin g_vw[VW_MAX]; static int g_nvw; static pthread_mutex_t g_vwmu = PTHREAD_MUTEX_INITIALIZER;
 static uint64_t vw_up(uint64_t n) { return (n + VW_GRAN - 1) & ~(uint64_t)(VW_GRAN - 1); }
 // The pieces of physical memory (each inside one segment) behind [lo, hi), by virtual address, merged where both the virtual and the memory offsets follow on; -1: a piece the granule
@@ -1539,6 +1562,70 @@ static int vw_pieces(uint64_t lo, uint64_t hi, vpiece *out, int cap, char *why, 
         pos += k;
     }
     return np;
+}
+// A virtual pool that starts off the granule (mmap gives 4 KiB pages) makes every piece of a window start and end off the granule in
+// virtual offsets and in memory offsets by the same amount, so vw_pieces refused it and the range stayed cut at its first run (Devil May Cry 5: 0x5000 / 0xd000 into a granule). DM_VK_VW_PHASE=1 (default, read once) makes each window's sparse buffer start sh bytes before lo, sh the phase of the piece
+// at the address the window was made for, and binds every piece of that phase from the granule that holds its start; a piece at another phase reads the zeroed memory (vw_plan)
+static int vw_phase_on(void) { static int on = -1; if (on < 0) on = VKA_ENV("DM_VK_VW_PHASE", 1); return on; }
+// The pieces behind [lo, hi) as vw_pieces finds them, without its granule test, each with its segment's size; -1: more than cap pieces, or memory sparse buffers do not take
+static int vw_runs(uint64_t lo, uint64_t hi, vpiece *out, uint64_t *segsz, int cap, char *why, size_t nw) {
+    int np = 0; why[0] = 0;
+    for (uint64_t pos = lo; pos < hi;) {
+        uint64_t ph = 0, k = nvn_sparse_run(pos, hi - pos, &ph);
+        if (!k) { pos = (pos + 4096) & ~4095ull; continue; }
+        mtl_pool_need((const void *)(uintptr_t)ph, k, "a buffer in an NVN virtual pool");
+        for (uint64_t done = 0; done < k;) {
+            seg_t g;
+            if (!seg_at((uintptr_t)(ph + done), &g)) break;
+            if (!g.sparse_ok) { snprintf(why, nw, "memory at %#llx is of a type sparse buffers do not take", (unsigned long long)(ph + done)); return -1; }
+            uint64_t n = g.hi - (ph + done), v = pos + done; if (n > k - done) n = k - done;
+            VkDeviceSize moff = (ph + done) - g.lo + g.head;
+            if (np && out[np - 1].uid == g.uid && out[np - 1].v + out[np - 1].n == v && out[np - 1].moff + out[np - 1].n == moff) out[np - 1].n += n;
+            else { if (np == cap) { snprintf(why, nw, "more than %d pieces", cap); return -1; } segsz[np] = g.hi - g.lo + g.head; out[np++] = (vpiece){v, n, g.mem, moff, g.uid}; }
+            done += n;
+        }
+        pos += k;
+    }
+    return np;
+}
+// The phase of the memory behind a: (its memory offset - (a - lo)) modulo the granule; 0 when a is not mapped or not placed
+static uint64_t vw_phase_at(uint64_t lo, uint64_t a) {
+    uint64_t ph = 0; seg_t g;
+    if (!nvn_sparse_run(a, 1, &ph) || !seg_at((uintptr_t)ph, &g)) return 0;
+    return (ph - g.lo + g.head - (a - lo)) & (VW_GRAN - 1);
+}
+// The pieces of a window whose buffer offset 0 is virtual lo - sh, each widened to the granules that hold it (granule-aligned in the buffer and in its memory, inside its
+// segment). A piece at another phase, or whose widened range leaves its segment or reaches a byte of another piece, is not bound (*skipped: vw_fill gives its granules the
+// zeroed memory), so no mapped byte is ever bound to another byte's memory. The pieces' v is the virtual address of their buffer offset; -1: as vw_runs
+static int vw_plan(const vwin *w, vpiece *out, int cap, int *skipped, char *why, size_t nw) {
+    static vpiece in[VW_PIECES]; static uint64_t sz[VW_PIECES];   // (the caller holds g_vwmu)
+    int n = vw_runs(w->lo, w->hi, in, sz, VW_PIECES, why, nw), k = 0; uint64_t end = 0;
+    *skipped = 0;
+    if (n < 0) return -1;
+    for (int i = 0; i < n; i++) {
+        uint64_t x = in[i].v - w->lo + w->sh, r = in[i].moff & (VW_GRAN - 1), b = x - r, len = vw_up(in[i].n + r), v0 = in[i].v - r;
+        int fit = (x & (VW_GRAN - 1)) == r && in[i].moff - r + len <= sz[i] && b >= end && b + len <= w->size &&
+                  (!i || in[i - 1].v + in[i - 1].n <= v0) && (i + 1 == n || in[i + 1].v >= v0 + len);   // (pieces are in virtual order: the neighbours decide)
+        if (!fit) { ++*skipped; continue; }
+        if (k == cap) { snprintf(why, nw, "more than %d pieces", cap); return -1; }
+        out[k++] = (vpiece){w->lo - w->sh + b, len, in[i].mem, in[i].moff - r, in[i].uid}; end = b + len;
+    }
+    return k;
+}
+// A window with skipped pieces serves a range only when it binds every mapped byte of [a, a + len) to that byte's own memory (the callers take a range whole or not at all);
+// else the caller keeps the range's first run, as without the window
+static int vw_holds(const vwin *w, uint64_t a, uint64_t len) {
+    static vpiece in[VW_PIECES]; static uint64_t sz[VW_PIECES]; char why[200];   // (the caller holds g_vwmu)
+    int n = vw_runs(a, a + len, in, sz, VW_PIECES, why, sizeof why);
+    for (int i = 0; i < n; i++) {
+        uint64_t x = in[i].v - w->lo + w->sh; int held = 0;
+        for (int j = 0; j < w->np && !held; j++) {
+            uint64_t b = w->p[j].v - (w->lo - w->sh);
+            held = w->p[j].uid == in[i].uid && b <= x && x + in[i].n <= b + w->p[j].n && w->p[j].moff + (x - b) == in[i].moff;
+        }
+        if (!held) return 0;
+    }
+    return n > 0 && in[0].v == a;
 }
 // 350: the granules of a window that no piece covers (pages the game has not mapped, the room before addr and after its end) are bound to VW_ZERO bytes of zeroed memory,
 // every one to the same memory: a range of a sparse buffer left unbound is not resident, and a GPU that reads there (Turnip on the Adreno 830: an index fetch past the
@@ -1581,26 +1668,35 @@ static int vw_fill(uint64_t lo, uint64_t hi, const vpiece *in, int n, vpiece *ou
 static int vw_sync(vwin *w) {
     uint64_t sg = atomic_load_explicit(&g_sg_gen, memory_order_acquire), sp = nvn_sparse_gen();   // (read before the pieces: a change while they are looked up makes the next call look again)
     if (w->ready && w->sg == sg && w->sp == sp) return 1;
-    vpiece pp[VW_PIECES], np[VW_PIECES]; char why[200]; int n = vw_pieces(w->lo, w->hi, pp, VW_PIECES, why, sizeof why), real = n;
-    if (n >= 0 && (n = vw_fill(w->lo, w->hi, pp, n, np, VW_PIECES)) < 0) snprintf(why, sizeof why, "more than %d pieces with its unmapped granules", VW_PIECES);
+    vpiece pp[VW_PIECES], np[VW_PIECES]; char why[200]; int skipped = 0;
+    int n = vw_phase_on() ? vw_plan(w, pp, VW_PIECES, &skipped, why, sizeof why) : vw_pieces(w->lo, w->hi, pp, VW_PIECES, why, sizeof why), real = n;
+    uint64_t base = w->lo - w->sh;   // (the virtual address of the buffer's offset 0)
+    if (n >= 0 && (n = vw_fill(base, base + w->size, pp, n, np, VW_PIECES)) < 0) snprintf(why, sizeof why, "more than %d pieces with its unmapped granules (%d of them memory)", VW_PIECES, real);
     if (n < 0) { static _Atomic int k; if (atomic_fetch_add(&k, 1) < 6) VRED("virtual window %#llx+%#llx: %s: the range stays cut at its first run", (unsigned long long)w->lo, (unsigned long long)(w->hi - w->lo), why); return 0; }
     for (int i = 0; i < w->np; i++) {
         int keep = 0; for (int j = 0; j < n && !keep; j++) keep = VW_SAME(w->p[i], np[j]);
-        if (!keep) vks_buf_bind(w->buf, w->p[i].v - w->lo, vw_up(w->p[i].n), VK_NULL_HANDLE, 0, 0);
+        if (!keep) vks_buf_bind(w->buf, w->p[i].v - base, vw_up(w->p[i].n), VK_NULL_HANDLE, 0, 0);
     }
     int nb = 0;
     for (int j = 0; j < n; j++) {
         int had = 0; for (int i = 0; i < w->np && !had; i++) had = VW_SAME(w->p[i], np[j]);
-        if (!had) { vks_buf_bind(w->buf, np[j].v - w->lo, vw_up(np[j].n), np[j].mem, np[j].moff, np[j].uid); nb++; }
+        if (!had) { vks_buf_bind(w->buf, np[j].v - base, vw_up(np[j].n), np[j].mem, np[j].moff, np[j].uid); nb++; }
     }
     static _Atomic int logged; if (nb && atomic_fetch_add(&logged, 1) < 16)
         VLOG("virtual window %#llx+%#llx: %d piece%s of physical memory bound as one buffer (%d new binds)", (unsigned long long)w->lo, (unsigned long long)(w->hi - w->lo), n, n == 1 ? "" : "s", nb);
-    memcpy(w->p, np, (size_t)n * sizeof *np); w->np = n; w->real = real; w->sg = sg; w->sp = sp; w->ready = 1;
+    if (nb && real > 0) {   // (DM_VK_VW_PHASE: each line once a window, at most 64 of each kind)
+        static _Atomic int ka, kb, kc; unsigned long long lo = w->lo, sz = w->hi - w->lo, sh = w->sh;
+        if (sh && !(w->logged & 1) && atomic_fetch_add(&ka, 1) < 64) { w->logged |= 1; VLOG("virtual window %#llx+%#llx: shifted by %#llx (phase of %d pieces)", lo, sz, sh, real); }
+        if (sh && !skipped && !(w->logged & 2) && atomic_fetch_add(&kb, 1) < 64) { w->logged |= 2; VLOG("virtual window %#llx+%#llx: shifted by %#llx, %d pieces, fully bound", lo, sz, sh, real); }
+        if (skipped && !(w->logged & 4) && atomic_fetch_add(&kc, 1) < 64) { w->logged |= 4; VRED("virtual window %#llx+%#llx: %d of %d pieces at another phase than %#llx (or sharing a granule with another piece) are left out; ranges that reach them stay cut at their first run", lo, sz, skipped, skipped + real, sh); }
+    }
+    memcpy(w->p, np, (size_t)n * sizeof *np); w->np = n; w->real = real; w->skipped = skipped; w->sg = sg; w->sp = sp; w->ready = 1;
     return 1;
 }
-static vwin *vw_new(uint64_t lo, uint64_t hi) {
+static vwin *vw_new(uint64_t lo, uint64_t hi, uint64_t sh) {
     if (g_nvw == VW_MAX) { VRED_ONCE("virtual windows: all %d in use, a range stays cut at its first run", VW_MAX); return NULL; }
-    VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .flags = VK_BUFFER_CREATE_SPARSE_BINDING_BIT | VK_BUFFER_CREATE_SPARSE_RESIDENCY_BIT, .size = hi - lo,
+    uint64_t size = hi - lo + (vw_phase_on() ? VW_GRAN : 0);   // (DM_VK_VW_PHASE: room for the shift, the granule after the range bound to the zeroed memory)
+    VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .flags = VK_BUFFER_CREATE_SPARSE_BINDING_BIT | VK_BUFFER_CREATE_SPARSE_RESIDENCY_BIT, .size = size,
         .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
                  VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
                  VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_TEXEL_BUFFER_BIT};
@@ -1613,7 +1709,8 @@ static vwin *vw_new(uint64_t lo, uint64_t hi) {
         VRED_ONCE("virtual window: the sparse buffer needs alignment %llu and memory types %#x, not the guest type %u at %u: ranges stay cut at their first run", (unsigned long long)mr.alignment, mr.memoryTypeBits, V.guest_type, VW_GRAN);
         vk.vkDestroyBuffer(V.dev, b, NULL); return NULL;
     }
-    vwin *w = &g_vw[g_nvw++]; memset(w, 0, sizeof *w); w->lo = lo; w->hi = hi; w->buf = b; return w;
+    if (g_nvw && !(g_nvw & (g_nvw - 1))) VLOG("virtual windows: %d made", g_nvw);
+    vwin *w = &g_vw[g_nvw++]; memset(w, 0, sizeof *w); w->lo = lo; w->hi = hi; w->buf = b; w->sh = sh; w->size = size; return w;
 }
 // [addr, addr + len) of a virtual pool as one range of a sparse buffer (*buf at *off), len bytes of it; 0: not possible (the caller keeps what it had)
 uint64_t vka_vwin_run(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *off) {
@@ -1625,9 +1722,28 @@ uint64_t vka_vwin_run(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *
     // (from addr itself, a buffer 0x2a0c30 into its pool was refused on Turnip: "piece ... is 0x2a0c30 into its segment")
     uint64_t lo = addr & ~(uint64_t)(VW_GRAN - 1), hi = lo + vw_up(addr + len - lo), r = 0;
     pthread_mutex_lock(&g_vwmu);
-    vwin *w = NULL; for (int i = 0; i < g_nvw && !w; i++) if (g_vw[i].lo <= addr && addr + len <= g_vw[i].hi) w = &g_vw[i];
-    if (!w) w = vw_new(lo, hi);
-    if (w && vw_sync(w) && w->real > 0) { *buf = w->buf; *off = addr - w->lo; r = len; }
+    // A window over whole 8 MiB steps first (wide): thousands of small vertex streams would each take one of the VW_MAX. One that cannot bind all its pieces, now or after a later
+    // change of the maps, is not used again (bad), and the range gets a window of its own
+    enum { VW_STEP = 8 << 20 };
+    vwin *w = NULL;
+    for (int i = 0; i < g_nvw && !w; i++) if (!g_vw[i].bad && g_vw[i].lo <= addr && addr + len <= g_vw[i].hi) {
+        w = &g_vw[i];
+        if (w->wide && (!vw_sync(w) || w->skipped || w->real <= 0)) { w->bad = 1; w = NULL; }
+    }
+    if (!w && g_nvw < VW_MAX / 2 && hi - lo <= VW_STEP && !vw_phase_at(lo, addr)) {
+        uint64_t wl = lo & ~(uint64_t)(VW_STEP - 1), wh = (hi + VW_STEP - 1) & ~(uint64_t)(VW_STEP - 1);
+        if ((w = vw_new(wl, wh, 0))) { w->wide = 1; if (!vw_sync(w) || w->skipped || w->real <= 0) { w->bad = 1; w = NULL; } }
+    }
+    if (!w) {
+        // DM_VK_VW_PHASE: the shift is the phase of addr's own memory, kept for the window's life; one the descriptor offset alignments do not divide is not taken (the offsets
+        // handed out keep addr's remainder by them: the storage buffers' DMSH_VK_SSBO_ALIGN rounding, index and texel buffer offsets)
+        uint64_t sh = vw_phase_on() ? vw_phase_at(lo, addr) : 0, al = V.sb_align;
+        if (V.ub_align > al) al = V.ub_align;
+        if (V.props.limits.minTexelBufferOffsetAlignment > al) al = V.props.limits.minTexelBufferOffsetAlignment;
+        if (sh && al && sh % al) { VRED_ONCE("virtual window %#llx+%#llx: a shift of %#llx is not a multiple of the descriptor offset alignment %llu: not shifted", (unsigned long long)lo, (unsigned long long)(hi - lo), (unsigned long long)sh, (unsigned long long)al); sh = 0; }
+        w = vw_new(lo, hi, sh);
+    }
+    if (w && vw_sync(w) && w->real > 0 && (!w->skipped || vw_holds(w, addr, len))) { *buf = w->buf; *off = addr - w->lo + w->sh; r = len; }
     pthread_mutex_unlock(&g_vwmu);
     return r;
 }
@@ -1673,9 +1789,10 @@ uint64_t vka_mem_sink(void) {
 // is not placed is skipped (an access there reads the sink, as before)
 int nvn_sparse_runs(uint64_t *vlo, uint64_t *vhi, uint64_t *plo, int max);
 int vka_mem_chunks(uint64_t *lo, uint64_t *hi, uint64_t *bda, int max) {
-    int vcap = max > 0 ? (max > 4096 ? 4096 : max) : 0, nvr = 0;
+    int vcap = max > 0 ? max : 0, nvr = 0;   // as many runs as the table has entries: a run left out reads the sink (zeros)
     uint64_t *vbuf = vcap ? malloc((size_t)vcap * 3 * sizeof(uint64_t)) : NULL;
     if (vbuf) nvr = nvn_sparse_runs(vbuf, vbuf + vcap, vbuf + 2 * vcap, vcap);
+    static _Atomic int peak = 1024; int pk = atomic_load(&peak); if (nvr > pk) { atomic_store(&peak, nvr + 512); VLOG("raw global memory: %d runs of virtual pools (the table holds %d)", nvr, max); }
     uint64_t *tmp = nvr > 0 ? malloc((size_t)max * 6 * sizeof(uint64_t)) : NULL;
     uint64_t *dlo = tmp ? tmp : lo, *dhi = tmp ? tmp + max : hi, *dbda = tmp ? tmp + 2 * max : bda;
     pthread_rwlock_rdlock(&g_rw);

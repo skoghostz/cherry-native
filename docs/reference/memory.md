@@ -880,3 +880,11 @@ The guest address space, heaps, pools, virtual address memory and the allocators
 - **Fix:** `seg_at` copies the whole segment. Besides, every segment has a number that is never reused, and `vks_mem_gone` (`vka_sparse.c`) drops queued binds of memory about to be freed.
 - **Check:** compile the host with `-Werror=incompatible-pointer-types`; no `virtual window ... stays cut` line in the log.
 - **Found on:** The Witcher 3 Remastered (Qualcomm driver and Turnip). Not yet checked on a phone.
+
+### A buffer range over several pieces of a virtual pool bound as one (Android)
+
+- **Symptom:** spikes and stretched meshes on characters, more the longer the game runs (The Witcher 3); `virtual window ... stays cut` lines in the log for a pool off the 64 KiB step (Devil May Cry 5).
+- **Cause:** two gaps of the [windows over a virtual pool](#windows-over-a-virtual-pool-read-a-short-segment-view-android). A range whose first piece is placed memory was bound at its full length, though only that piece follows on in physical memory: a vertex stream read another resource's bytes past it. And a pool that starts off the 64 KiB sparse granule got no window at all, as every piece starts and ends off the granule.
+- **Fix:** general, in `vka_mem.c`. The bytes bound end with the first piece, or the range gets one window over all its pieces (`DM_VK_VSPLIT`, live, default 1; at most 256 MB). A window whose pieces lie the same amount off the granule starts that amount early, and each piece is bound from the granule that holds it (`vw_plan`; `DM_VK_VW_PHASE`, restart, default 1). A piece at another phase is left out, with a red line, and a range that reaches it stays cut at its first run (`vw_holds`).
+- **Check:** `dm/tools/tests/test_vka_virtual_window_phase.py`; the log line `virtual window ...: shifted by ... (phase of N pieces)`.
+- **Found on:** [The Witcher 3](../../dm/games/040012F028BC2000/README.md) (the split range), Devil May Cry 5 (the phase: no cut window left; its GPU hang has another cause and stays).

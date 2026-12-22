@@ -971,7 +971,9 @@ DM_VK_VRS_EXCLUDE_FS	developer	Graphics			text			both
 DM_VK_VRS_PASSES	developer	Graphics			text			both							
 DM_VK_VRS_PATH	developer	Graphics			text			both							
 DM_VK_VRS_RATE	developer	Graphics			text			both							
+DM_VK_VSPLIT	developer	Diagnostics			text			both							
 DM_VK_VWIN_TYPE	developer	Graphics			text			both							
+DM_VK_VW_PHASE	developer	Graphics			text			both							
 DM_VK_WB_FOLLOW	developer	Graphics			text			both							
 DM_VK_WORKER	developer	Graphics			text			both							
 DM_VK_WORKER_FRAMES	developer	Memory			text			both							

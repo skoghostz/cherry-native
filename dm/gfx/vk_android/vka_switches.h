@@ -369,6 +369,8 @@
     X(DM_VK_BARY_FLATTEN,       1, restart, shader, "", 0, "0: pixel shaders that read per-vertex inputs run as built on a device without fragment shader barycentrics") \
     X(DM_VK_DEPTH_EQ_RELAX,      1, live, draw, "", 0, "0: depth EQUAL tests as the game asks (1: drawn as LEQUAL / GEQUAL in the direction of the last depth write into that depth image, reversed Z when none seen; 2: always LEQUAL; 3: always GEQUAL)") \
     X(DM_VK_VWIN_TYPE,           0, restart, mem, "", 0, "1: NVN physical pools in the memory type sparse buffers take (virtual pool windows bind them: buffers across two physical pools reach the GPU, its writes kept); 0: guest memory type") \
+    X(DM_VK_VW_PHASE,            1, restart, mem, "", 0, "0: a buffer window over a virtual pool whose pieces are off the 64 KiB granule stays cut at its first run (1: its sparse buffer starts...") \
+    X(DM_VK_VSPLIT,              1, live, pool, "", 1, "0: a range over several pieces of a virtual pool is bound as if it followed on from its first piece, as before (a diagnostic)") \
     X(DM_VK_PLACE_PART_MB,       VKS_AT_USE, restart, mem, "", 0, "=<MB>: memory pools of at least this size are placed by parts of DM_VK_PLACE_GRANULE_MB instead of whole...") \
     X(DM_VK_PLACE_SHADER_POOLS,  VKS_AT_USE, restart, host, "", 0, "(read outside vk_android) 1: NVN SHADER_CODE memory pools are placed for their address and buffer objects over them again, as before;...") \
     X(DM_VK_POOL_EAGER,          0, live, pool, "", 0, "1: before taking the texture pool readbacks that are done, the recording thread waits (at most the hang time)...") \

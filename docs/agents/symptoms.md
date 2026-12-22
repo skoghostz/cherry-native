@@ -238,6 +238,7 @@ One line per symptom in the [subsystem references](../reference/): what you see 
 - a Switch 2 game corrupts its heap or stops early in startup, with no `[RED]` line. → [A thread on core 3 to 5 writes past a per-core table](../reference/memory.md#a-thread-on-core-3-to-5-writes-past-a-per-core-table)
 - stretched or exploding triangles, with `virtual window ...: memory at ... is of a type sparse buffers do not take` in the log. → [A buffer in a virtual pool is cut on exported guest memory (Android)](../reference/memory.md#a-buffer-in-a-virtual-pool-is-cut-on-exported-guest-memory-android)
 - buffers stay cut at their first run although the memory type fits, or SIGSEGV inside the driver's `vkQueueBindSparse`, for example as a new game starts. → [Windows over a virtual pool read a short segment view (Android)](../reference/memory.md#windows-over-a-virtual-pool-read-a-short-segment-view-android)
+- spikes and stretched meshes on characters, more the longer the game runs (The Witcher 3); `virtual window ... stays cut` lines in the log for a pool off the 64 KiB step (Devil May Cry 5). → [A buffer range over several pieces of a virtual pool bound as one (Android)](../reference/memory.md#a-buffer-range-over-several-pieces-of-a-virtual-pool-bound-as-one-android)
 
 ## Threads
 
