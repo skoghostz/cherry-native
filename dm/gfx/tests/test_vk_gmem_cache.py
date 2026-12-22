@@ -135,9 +135,9 @@ def run(m, table, io, mem=None, reads=None):
             r = x[2]
             if op == spv.OP_LOAD:
                 p = val[x[3]]
-                wide = p[0] == 'phys' and m.op(x[1]) == spv.OP_TYPE_VECTOR   # four words at once
-                if p[0] == 'phys' and reads is not None: reads.append((p[1], 16 if wide else 4))
-                val[r] = (tuple(word_at(p[1] + 4 * k) for k in range(4)) if wide else table[p[1]] if p[0] == 'map' else io.get(p[1], 0) if p[0] == 'io'
+                wide = m.types[x[1]][3] if p[0] == 'phys' and m.op(x[1]) == spv.OP_TYPE_VECTOR else 0   # this many words at once
+                if p[0] == 'phys' and reads is not None: reads.append((p[1], 4 * wide or 4))
+                val[r] = (tuple(word_at(p[1] + 4 * k) for k in range(wide)) if wide else table[p[1]] if p[0] == 'map' else io.get(p[1], 0) if p[0] == 'io'
                           else word_at(p[1]) if p[0] == 'phys' else 0 if p[0] == 'log' else mem.get(p, 0))
             elif op == spv.OP_ACCESS_CHAIN:
                 b = val.get(x[3])

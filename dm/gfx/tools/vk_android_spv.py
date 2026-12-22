@@ -1904,6 +1904,13 @@ def _clone_remap(x, remap):   # _remap_operands, with the literals of a function
     for i, v in keep: x[i] = v
 
 
+_BLOCK_ENDS = set(range(246, 248)) | set(range(249, 256))   # the merges, the branches, OpKill, the returns, OpUnreachable
+
+
+class _Same(dict):   # an id without an entry stands for itself
+    def __missing__(self, k): return k
+
+
 def direct_raw_loads(m, tables, runs):
     """A vertex shader whose main is one straight block and whose raw global memory loads all take their address from pointers the game keeps in a storage buffer
     (pointer + offset: a light-probe grid read per vertex, Ocarina of Time's models), rewritten so that the vertex path has no pool table lookup left:
@@ -1930,8 +1937,20 @@ def direct_raw_loads(m, tables, runs):
     ent = m.entry_function()
     a, b = m.function_range(ent)
     if m.ins[a + 1][0] & 0xffff != OP_LABEL or m.ins[b - 1][0] & 0xffff != OP_RETURN: return 0
-    body = m.ins[a + 2:b - 1]
-    if any(x[0] & 0xffff in _DIRECT_BREAKERS for x in body): return 0
+    body = m.ins[a + 2:b - 1]; first = a + 2
+    gather = any(x[0] & 0xffff in _DIRECT_BREAKERS for x in body)   # main has variables or branches: only its first block's loads (below)
+    if gather:
+        while m.ins[first][0] & 0xffff == OP_VARIABLE: first += 1
+        stop = next(k for k in range(first, b) if m.ins[k][0] & 0xffff in _BLOCK_ENDS)
+        body = m.ins[first:stop]
+        if any(x[0] & 0xffff in _RUN_BREAKERS for x in body): return 0
+        # a load of a variable of main's own that this block has stored whole gives the value stored
+        ptr_ops = {OP_ACCESS_CHAIN, OP_IN_BOUNDS_ACCESS_CHAIN, OP_FUNCTION_CALL, OP_EXT_INST, OP_COPY_OBJECT, OP_SELECT, OP_PHI}
+        taken = {v for x in m.ins[a:b] if x[0] & 0xffff in ptr_ops for v in x[5 if x[0] & 0xffff == OP_EXT_INST else 3:] if v in m.vars}; held = {}
+        for k, x in enumerate(body):
+            op = x[0] & 0xffff
+            if op == OP_STORE and m.vars.get(x[1], (0, None))[1] == SC_FUNCTION and x[1] not in taken: held[x[1]] = x[2]
+            elif op == OP_LOAD and x[3] in held: body[k] = [4 << 16 | OP_COPY_OBJECT, x[1], x[2], held[x[3]]]
     u32 = m.find_type(OP_TYPE_INT, 32, 0)
     kind = dict(runs)   # callee → (words of a run, or 0 for the wide load; the helper's facts)
     for f in [x[2] for x in m.ins if x[0] & 0xffff == OP_FUNCTION]:
@@ -1957,7 +1976,22 @@ def direct_raw_loads(m, tables, runs):
         return any(s == (v, idx[:len(s[1])]) for s in stored) or n > 0 and all(written(v, idx + (k,)) for k in range(n))
     # main may run twice, and every call is a raw load
     sites, stored, wide_seen, wload = [], [], set(), {}
-    for x in body:
+    if gather:
+        # A main with variables or branches runs once: the first block's loads are made together, and where a check fails the helpers' calls give their values instead.
+        # late: what must stay after the loads (what reads their values, and every access to a variable of the shader's own, in its order). An address among it: refused
+        late, late_ids = set(), set()
+        for k, x in enumerate(body):
+            op = x[0] & 0xffff
+            if op == OP_FUNCTION_CALL:
+                if x[3] not in kind or len(x) != 6 or not kind[x[3]][0] or strip(x[4]) in late_ids or strip(x[5]) in late_ids: return 0
+                sites.append(x); late_ids.add(x[2]); continue
+            if op == OP_STORE and m.vars.get(path(x[1])[0], (0, None))[1] not in (SC_OUTPUT, SC_PRIVATE, SC_FUNCTION): return 0
+            own = op == OP_STORE or op == OP_LOAD and m.vars.get(path(x[3])[0], (0, None))[1] in (SC_OUTPUT, SC_PRIVATE, SC_FUNCTION)
+            if own or any(v in late_ids for v in x[1:]):   # (a literal equal to such an id only keeps an instruction late)
+                late.add(k)
+                if op not in NO_RESULT_OPS: late_ids.add(x[2])
+        if len(sites) < GMEM_CACHE_MIN_CALLS: return 0
+    for x in () if gather else body:
         op = x[0] & 0xffff
         if op == OP_FUNCTION_CALL:
             if x[3] not in kind or len(x) != 6: return 0
@@ -2029,6 +2063,48 @@ def direct_raw_loads(m, tables, runs):
         cs = [c for _, c in mem]
         if len(mem) > 1 and len(set(cs)) == len(cs) and (max(cs) - min(cs)) * rk[3] + 16 <= GMEM_DIRECT_SPAN:
             for r, c in mem: member[r] = (rk, c, min(cs), max(cs))
+    # Blocks: runs of words at pointer + X + constants for one X (the rows of a bone's matrix: The Witcher 3 reads 60 to 124 words a vertex one by one, 4 bones of
+    # 64 bytes). The address must be exactly the chain of 32-bit additions the translator writes, each carry into the high word. A constant added to X itself (before
+    # the pointer) is taken out of the 32-bit sum, so the check also asks that X plus the largest of them does not wrap. One check of the block's first and last byte
+    # serves all its loads, and they are read in rows of up to four words
+    def carry(v, lo, l1):   # v = lo < l1 ? 1 : 0, where lo = l1 + t (either addend serves)
+        x = defs.get(strip(v))
+        if x is None or x[0] & 0xffff != OP_SELECT or cint(x[4]) != 1 or cint(x[5]) != 0: return False
+        c = defs.get(x[3]); return c is not None and c[0] & 0xffff == OP_ULESS_THAN and strip(c[3]) == lo and strip(c[4]) in l1
+    def chain(lo, hi, bk, depth=6):   # → the terms added to the pointer, or None
+        lo, hi = strip(lo), strip(hi)
+        if (lo, hi) == bk: return []
+        x, y = defs.get(lo), defs.get(hi)
+        if not depth or x is None or y is None or x[0] & 0xffff != OP_IADD or y[0] & 0xffff != OP_IADD: return None
+        for l1, t in ((x[3], x[4]), (x[4], x[3])):
+            for h1, k in ((y[3], y[4]), (y[4], y[3])):
+                if carry(k, lo, (strip(l1), strip(t))):
+                    r = chain(l1, h1, bk, depth - 1)
+                    if r is not None: return r + [t]
+        return None
+    def spot(x, bk):   # → (X, the constant inside the 32-bit sum, the constants after it)
+        t = chain(x[4], x[5], bk)
+        if t is None: return None
+        X, ci, co = None, 0, 0
+        for v in t:
+            c = cint(strip(v)) if cint(v) is None else cint(v)
+            if c is not None: co += c; continue
+            if X is not None: return None
+            X = strip(v); d = defs.get(X)
+            if d is not None and d[0] & 0xffff == OP_IADD:
+                for p, q in ((d[3], d[4]), (d[4], d[3])):
+                    k = cint(strip(q)) if cint(q) is None else cint(q)
+                    if k is not None: X, ci = strip(p), k; break
+        return None if X is None or ci > GMEM_DIRECT_SPAN or co > GMEM_DIRECT_SPAN else (X, ci, co)
+    blocks, bmember = {}, {}
+    for x in sites:
+        n = kind[x[3]][0]; r = n and spot(x, base[x[2]])
+        if r: blocks.setdefault((base[x[2]], r[0]), []).append((x[2], r[1], r[1] + r[2], n))
+    for bkx, mem in blocks.items():
+        lo, hi = min(o for _, _, o, _ in mem), max(o + 4 * n for _, _, o, n in mem)
+        if len(mem) > 1 and hi - lo <= GMEM_DIRECT_SPAN and all((o - lo) % 4 == 0 for _, _, o, _ in mem):
+            for r, _, o, _ in mem: bmember[r] = (bkx, o)
+            blocks[bkx] = (lo, hi, max(ci for _, ci, _, _ in mem), sorted({(o - lo) // 4 + k for _, _, o, n in mem for k in range(n)}))
     # ---- the module fits: the straight copy of main with direct loads, then the original under `if (!ok)`
     M32 = 0xffffffff
     h0 = kind[sites[0][3]][1]; table, tptr, ity = h0['table'], h0['tptr'], h0['ity']
@@ -2063,7 +2139,7 @@ def direct_raw_loads(m, tables, runs):
         cut = lt64(nlo, nhi, r[2], r[3])
         r[2], r[3] = sel(cut, nlo, r[2]), sel(cut, nhi, r[3])
         return r
-    remap, rows, index, cur = {}, {}, {}, [m.ins[a + 1][1]]   # cur: the label of the block the copy is in
+    remap, rows, index, cur = _Same() if gather else {}, {}, {}, [m.ins[a + 1][1]]   # cur: the label of the block the copy is in
     def find_entry(bk):
         blo, bhi = remap[bk[0]], remap[bk[1]]
         en, found = U(0), None
@@ -2096,8 +2172,9 @@ def direct_raw_loads(m, tables, runs):
         new.extend([[2 << 16 | OP_BRANCH, merge], [2 << 16 | OP_LABEL, merge]])
         i = m.new_id(); new.append([7 << 16 | OP_PHI, u32, i, en, cur[0], j, merge2]); cur[0] = merge
         index[bk] = i; rows[bk] = row(i)
-    ok, sink, words, rbase = None, None, {}, {}
-    for x in body:
+    ok, sink, words, rbase, bwords = None, None, {}, {}, {}
+    if gather: new.extend(x for k, x in enumerate(body) if k not in late and x[0] & 0xffff != OP_FUNCTION_CALL)
+    for x in sites if gather else body:
         op = x[0] & 0xffff
         if op == OP_LOAD and x[2] in wload:
             remap[x[2]] = words[wload[x[2]][0]][wload[x[2]][1]]; continue
@@ -2109,6 +2186,27 @@ def direct_raw_loads(m, tables, runs):
         if sink is None: sink = (tab(U(0), 6), tab(U(0), 7))
         if bk not in rows: find_entry(bk)
         slo, shi, elo, ehi, dlo, dhi = rows[bk]
+        if x[2] in bmember:
+            bkx, o = bmember[x[2]]; cmin, cend, cwrap, used = blocks[bkx]
+            if bkx not in bwords:   # the block's check and its rows, at its first load
+                span = cend - cmin; xc = (lambda i: cast(remap.get(i, i), defs[i][1], u32) if i in defs else i)(bkx[1])
+                a0 = add64(remap[bk[0]], remap[bk[1]], xc, U(0))
+                if cmin: a0 = add64(*a0, U(cmin), U(0))
+                al = add64(*a0, U(span - 1), U(0))
+                inside = AND(le64(*a0, *al), AND(le64(slo, shi, *a0), lt64(*al, elo, ehi)))
+                if cwrap: inside = AND(inside, e(OP_ULESS_THAN_EQUAL, bty, xc, U(M32 - cwrap)))
+                dev = add64(*a0, dlo, dhi)
+                inside = AND(inside, e(OP_ULESS_THAN_EQUAL, bty, dev[0], U(M32 - span)))   # the rows' device addresses then differ in the low word only
+                ok = inside if ok is None else AND(ok, inside)
+                plo, phi = sel(inside, dev[0], sink[0]), sel(inside, dev[1], sink[1]); bw = bwords[bkx] = {}
+                for g in sorted({w >> 2 for w in used}):
+                    ws = [w & 3 for w in used if w >> 2 == g]; f, cnt = min(ws), max(ws) - min(ws) + 1; at = 16 * g + 4 * f
+                    ty = u32 if cnt == 1 else m.add_type(OP_TYPE_VECTOR, u32, cnt)
+                    q = e(OP_CONVERT_U_TO_PTR, m.add_type(OP_TYPE_POINTER, SC_PHYSICAL_STORAGE_BUFFER, ty), e(OP_BITCAST, u64, e(OP_COMPOSITE_CONSTRUCT, v2, e(OP_IADD, u32, plo, U(at)) if at else plo, phi)))
+                    v = e(OP_LOAD, ty, q, 2, 4)   # Aligned 4
+                    for w in ws: bw[4 * g + w] = v if cnt == 1 else e(OP_COMPOSITE_EXTRACT, u32, v, w - f)
+            w0 = (o - cmin) // 4
+            remap[x[2]] = e(OP_COMPOSITE_CONSTRUCT, x[1], *[bwords[bkx][w0 + k] for k in range(n)], *[U(0)] * (4 - n)); continue
         if x[2] in member:
             rk, c, cmin, cmax = member[x[2]]; X, sc, pair = rk[2:]
             inside = None
@@ -2141,6 +2239,16 @@ def direct_raw_loads(m, tables, runs):
             remap[x[2]] = cast(w[0], u32, x[1]); words[h['words']] = w[1:]
     slow, end = m.new_id(), m.new_id()
     new.extend([[3 << 16 | OP_SELECTION_MERGE, end, 0], [4 << 16 | OP_BRANCH_CONDITIONAL, ok, end, slow], [2 << 16 | OP_LABEL, slow]])
+    if gather:
+        calls = [[*x[:2], m.new_id(), *x[3:]] for x in sites]
+        new += calls + [[2 << 16 | OP_BRANCH, end], [2 << 16 | OP_LABEL, end]]
+        new += [[7 << 16 | OP_PHI, x[1], x[2], remap[x[2]], cur[0], y[2], slow] for x, y in zip(sites, calls)] + [x for k, x in enumerate(body) if k in late]
+        shift, entry = m.function_range(ent)[0] - a, m.ins[m.function_range(ent)[0] + 1][1]   # (the declarations added moved it)
+        first, stop, b = first + shift, stop + shift, m.function_range(ent)[1]
+        for x in m.ins[stop:b]:   # the first block's successors now come from the block after the loads
+            if x[0] & 0xffff == OP_PHI: x[4::2] = [end if v == entry else v for v in x[4::2]]
+        m.ins[first:stop] = new; m.index()
+        return len(sites)
     a, b = m.function_range(ent)   # (the declarations added moved it)
     m.ins[a + 2:b - 1] = new + body + [[2 << 16 | OP_BRANCH, end], [2 << 16 | OP_LABEL, end]]
     deco = [[x[0], remap[x[1]], *x[2:]] for x in m.ins[:a] if x[0] & 0xffff == OP_DECORATE and x[1] in remap]   # the copy's values decorated as the original's
