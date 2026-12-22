@@ -664,6 +664,9 @@ typedef struct vka_shader {
     struct vka_memu_sh *memu_d;         // a task / mesh shader drawn through compute: its layout and compute / vertex forms (vka_memu.c), made at its first draw
     uint8_t memu;                       // such a form itself: 1 a mesh shader as compute (the arena, records and push constant in its layout), 3 a task shader as compute (those
                                         // and the occlusion test's buffer, VKA_MEMU_OCC_BINDING), 2 a generated vertex shader (the arena)
+    uint8_t memu_pid;                   // a pixel shader's primitive ID for such draws (vka_memu_pid): 0 not looked at yet, 1 not read, 2 an int, 3 a uint, 4 cannot tell
+    uint64_t memu_locs;                 // the user locations it reads then; a generated vertex shader: those it writes
+    struct vka_shader *memu_next;       // a mesh or pixel shader's forms for a primitive ID the pixel shader reads (vka_memu.c), by key
     uint64_t chash;                     // its library entry's hash (vka_shlib_entry_hash), for the pipeline cache's stamp (vka_pso.c); 0 = not in the library
     vkrs_fb rs_fb;                      // PEANUTS (350): the 2D textures it fetches from or sizes by pixel (vkrs_spv_scan): the ones rs_fetch_fix brings to one scale
     uint8_t rs_fetch;                   // PEANUTS (350): it reads the support buffer's render_scale[1 + i], read only while DM_RES_SCALE is on
@@ -671,7 +674,9 @@ typedef struct vka_shader {
 // An instanced variant's key (vka_draw.c's instanced runs): its base shader's key XOR this. It is no key of the shader library, and the variant depends on the uniform
 // binding it was made for, which a pipeline key does not record: the prewarm list records the base key and the binding instead (pwrec.inst)
 #define VKA_INST_KEY_XOR 0x494e5354494e5354ull
-static inline int vka_shader_is_variant(const vka_shader *s) { return s && s->e && s->key != s->e->key; }
+// (e->reserved, 0 in every library: 1 + the location in the entry of a pixel shader's form for a mesh program's primitive ID, vka_memu.c vka_memu_fs_of. Its key can be
+// recorded as it is, so it is no such variant; e->key stays the library's, which the profile's lists name)
+static inline int vka_shader_is_variant(const vka_shader *s) { return s && s->e && s->key != s->e->key && !s->e->reserved; }
 vka_shader *vka_inst_variant(vka_shader *s, uint32_t binding);   // the instanced variant of s for that binding (vka_draw.c), for the prewarm threads; NULL with DM_VK_INSTANCE off
 int vka_shader_variant_key(uint64_t key);   // 1 when a key is no library key but an instanced variant's (an older prewarm list's record), without a red line
 typedef struct { vka_shader *sh[VKA_NSTAGE]; unsigned bad; } vka_progsh;   // by NVN stage; bad: stages whose shader is refused (bit = NVN stage) or VKA_BAD_MISSING (their draws are skipped)

@@ -3361,6 +3361,7 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
     static vka_tf_indices tf_indices;   // prepared and bound on the replay thread
     int mesh = dw && dw->prim == NVN_PRIM_MESH;
     memu_ent *memu_e = NULL;   // a mesh draw through compute (vka_memu_draw.inc): drawn as a vertex draw of the arena
+    vka_shader *pid_fs = NULL;   // its pixel shader's form that reads the mesh program's primitive ID (vka_memu_fs_of): the pipeline's alone, all else goes by the library's
     int eq_relax = 0;   // mesh_cut: EQUAL drawn as LEQUAL
     if (mesh) {
         if (!V.mesh && !V.memu) SKIPD(VKS_MESH, "mesh draw (nvnCommandBufferDrawMeshTasks) on a device without VK_EXT_mesh_shader (or DM_VK_MESH=0): skipped");
@@ -3407,6 +3408,11 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
             if (memu_e->ms != sh[7] || memu_e->ts != sh[6]) {   // the look-ahead's state at this draw was not the replay's: its compute work and vertex shader are another program's
                 vka_memu_n_skip++;
                 SKIP("mesh draw through compute prepared for mesh %016llx, drawn with mesh %016llx (the look-ahead's state differed): skipped", memu_e->ms ? (unsigned long long)memu_e->ms->key : 0ull, (unsigned long long)sh[7]->key);
+            }
+            int pid = vka_memu_pid(sh[7], sh[1]);
+            if (pid && (pid != memu_e->pid || !(pid_fs = vka_memu_fs_of(sh[1], vka_memu_pid_at(pid))))) {   // (as above: prepared for another pixel shader)
+                vka_memu_n_skip++;
+                SKIP("mesh draw through compute of mesh %016llx: the primitive ID pixel shader %016llx reads was not prepared: skipped", (unsigned long long)sh[7]->key, (unsigned long long)sh[1]->key);
             }
             sh[0] = memu_e->vs; sh[6] = sh[7] = NULL; mesh = 0;
         }
@@ -3619,7 +3625,9 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
         int lmw = !ldw && !lsw && R.swrite && draw_writes(sh, d);   // (R.swrite clear: this draw writes no memory, set above)
         vka_pso_late = (vklb_draw){(uint8_t)ldw, (uint8_t)lsw, (uint8_t)(d->rast_discard != 0), (uint8_t)lmw, (uint8_t)(mesh != 0)};
     }
+    vka_shader *lib_fs = sh[1]; if (pid_fs) sh[1] = pid_fs;
     VkPipeline p = vka_gfx_pipeline(sh, &lay, &k);
+    sh[1] = lib_fs;
     if (vka_hung()) return;   // another thread can report loss during a frame-path compile
     if (!p && R.grid_slots) grid_draw_note(d, sh, &k, dw, di, 0, vka_pso_wait ? "async_skip" : "pipeline_refused");
     if (!p) { g_skipped++; if (vks_pipeline_counts(vka_pso_wait)) g_skip_dev[VKS_PIPELINE]++; return; }   // the driver refused it (logged when it was made); one still being made in the background is not the driver's (vka_skipwarn.h)

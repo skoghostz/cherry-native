@@ -1,0 +1,35 @@
+; A pixel shader of a mesh program's primitive ID as the library build leaves one (written by hand, no game code): the built-in PrimitiveId input PerPrimitiveEXT and
+; Flat, with the Geometry capability the translator declares for it, location 0 interpolated; colour = in0 + the ID as a float in every component
+               OpCapability Shader
+               OpCapability Geometry
+               OpCapability MeshShadingEXT
+               OpExtension "SPV_EXT_mesh_shader"
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint Fragment %main "main" %in0 %pid %col
+               OpExecutionMode %main OriginUpperLeft
+               OpDecorate %in0 Location 0
+               OpDecorate %pid PerPrimitiveEXT
+               OpDecorate %pid BuiltIn PrimitiveId
+               OpDecorate %pid Flat
+               OpDecorate %col Location 0
+       %void = OpTypeVoid
+         %fn = OpTypeFunction %void
+      %float = OpTypeFloat 32
+        %int = OpTypeInt 32 1
+    %v4float = OpTypeVector %float 4
+     %p_in_v4 = OpTypePointer Input %v4float
+      %p_in_i = OpTypePointer Input %int
+    %p_out_v4 = OpTypePointer Output %v4float
+        %in0 = OpVariable %p_in_v4 Input
+        %pid = OpVariable %p_in_i Input
+        %col = OpVariable %p_out_v4 Output
+       %main = OpFunction %void None %fn
+      %entry = OpLabel
+          %a = OpLoad %v4float %in0
+          %i = OpLoad %int %pid
+          %f = OpConvertSToF %float %i
+          %b = OpCompositeConstruct %v4float %f %f %f %f
+          %c = OpFAdd %v4float %a %b
+               OpStore %col %c
+               OpReturn
+               OpFunctionEnd

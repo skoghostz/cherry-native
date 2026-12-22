@@ -666,6 +666,7 @@ static void er_words(const dmsh_vk_entry *e, uint32_t **w, size_t *nb) {
 // The library's words for a module, made ready for this device: subgroups of one lane where the stage has none (single_lane) or half-subgroup shuffles as broadcasts
 // (half_bcast; sub_words), a geometry shader's empty runs filled (gs_fill)
 static void prep_words(const dmsh_vk_entry *e, uint64_t key, uint32_t **w, size_t *nb) {
+    if (e->reserved) key = e->key;   // (vka_memu_fs_of: the lists name the library's shader)
     if (e->flags & DMSH_VK_F_SUBGROUP) { sub_words(key, e->stage, e->stage, w, nb); cs_pad_wave(key, e, w, nb); }   // 350 (PR #967): small compute workgroups padded to a wave
     vka_shader_gs_fill(key, e->stage, w, nb);
     ubo_row_mask(key, e->stage, w, nb);   // 350 (PR #968): last, so every chain the module has by then is covered
@@ -924,7 +925,8 @@ static void texid_hist(uint64_t key, uint32_t **w, size_t *nb) {
 }
 // A library module's words. With the mesh draws drawn through compute (V.memu, vka_memu.c), a pixel shader of per-primitive inputs is only ever drawn behind the generated
 // vertex shader: every module of it is made from its words with those inputs flat (vka_memu_fs_flat), so the variants and retypes made from them are too. A pixel shader the
-// profile names in fs_nan_zero has its colour outputs made finite here for the same reason (fs_nan_zero)
+// profile names in fs_nan_zero has its colour outputs made finite here for the same reason (fs_nan_zero). A pixel shader's form that reads its mesh program's primitive ID
+// at a location (vka_memu_fs_of, e->reserved) has the built-in input moved there, in every module too
 static uint32_t *lib_words(const vka_shlib *L, const dmsh_vk_entry *e, const dmsh_vk_module *m, size_t *nb, char *err, size_t errn) {
     uint32_t *w = vka_shlib_spirv(L, m, nb, err, errn);
     // Refuse only modules declaring Int64ImageEXT. Ordinary modules and buffer
@@ -945,6 +947,10 @@ static uint32_t *lib_words(const vka_shlib *L, const dmsh_vk_entry *e, const dms
         size_t on = 0; char e2[160]; uint32_t *o = vka_memu_fs_flat(w, *nb / 4, &on, e2, sizeof e2);
         if (o) { free(w); w = o; *nb = on * 4; }
         else if (e2[0]) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VRED("pixel shader %016llx: per-primitive inputs not made flat (%s): its pipelines are refused", (unsigned long long)e->key, e2); }
+    }
+    if (w && e && e->stage == DMSH_VK_STAGE_FS && e->reserved) {
+        size_t on = 0; uint32_t *o = vka_memu_fs_pid(w, *nb / 4, (int)e->reserved - 1, &on, err, errn);
+        free(w); w = o; *nb = on * 4;   // (NULL: refused with the reason in err; as built it would read another ID)
     }
     if (w && e && e->stage == DMSH_VK_STAGE_FS) bary_flatten(e->key, e, &w, nb);   // 350: every module of a pixel shader, on a device without barycentrics (a library built before per_vertex_inputs)
     if (w && e && e->stage == DMSH_VK_STAGE_FS) kill_demote(e->key, &w, nb);   // 350 (PR #965): early discards ahead of implicit derivatives made demotions, in every module of a pixel shader

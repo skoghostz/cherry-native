@@ -105,13 +105,13 @@ static uint32_t *wg32_rewrite(uint64_t key, const uint32_t *o, size_t *on) {
     *on = rn; return r;
 }
 // Both the draw and the predictor build this module. Its entry is allocated with the shader.
-static vka_shader *memu_make_cs(vka_shader *s, int gl, int soa, int trial) {
-    char err[256] = ""; size_t nb = 0, fn = 0, on = 0;
+static vka_shader *memu_make_cs(vka_shader *s, int gl, int soa, int pid, int trial) {
+    char err[256] = ""; size_t nb = 0, fn = 0, on = 0; int form = soa | (pid ? VKA_MEMU_FORM_PID : 0);
     VkShaderModule mod = VK_NULL_HANDLE;
     if ((s->e->flags & DMSH_VK_F_SUBGROUP) && wg32_size()) {   // the warp as the workgroup, from the module as built; else the one-lane way below
         uint32_t *w = vka_shader_memu_raw_words(s, &nb, err, sizeof err);
         uint32_t *fz = w ? vka_spv_spec_freeze(w, nb / 4, DMSH_VK_SPEC_GL_DEPTH, (uint32_t)gl, &fn) : NULL;
-        uint32_t *o = w ? vka_memu_cs(fz ? fz : w, fz ? fn : nb / 4, soa, &on, err, sizeof err) : NULL;
+        uint32_t *o = w ? vka_memu_cs(fz ? fz : w, fz ? fn : nb / 4, form, &on, err, sizeof err) : NULL;
         uint32_t *g = o ? wg32_rewrite(s->key, o, &on) : NULL;
         if (g) mod = make_module(g, on);
         free(w); free(fz); free(o); free(g);
@@ -120,7 +120,7 @@ static vka_shader *memu_make_cs(vka_shader *s, int gl, int soa, int trial) {
     if (!mod) {
     uint32_t *w = vka_shader_memu_words(s, &nb, err, sizeof err);
     uint32_t *fz = w ? vka_spv_spec_freeze(w, nb / 4, DMSH_VK_SPEC_GL_DEPTH, (uint32_t)gl, &fn) : NULL;   // (folded: Qualcomm's lanes read 0 in a compute module with a specialization constant)
-    uint32_t *o = w ? vka_memu_cs(fz ? fz : w, fz ? fn : nb / 4, soa, &on, err, sizeof err) : NULL;
+    uint32_t *o = w ? vka_memu_cs(fz ? fz : w, fz ? fn : nb / 4, form, &on, err, sizeof err) : NULL;
     mod = o ? make_module(o, on) : VK_NULL_HANDLE;
     free(w); free(fz); free(o);
     }
@@ -128,7 +128,7 @@ static vka_shader *memu_make_cs(vka_shader *s, int gl, int soa, int trial) {
     vka_shader *v = malloc(sizeof *v + sizeof(dmsh_vk_entry));
     if (!v) { vk.vkDestroyShaderModule(V.dev, mod, NULL); return NULL; }
     dmsh_vk_entry *e = (dmsh_vk_entry *)(v + 1);
-    *e = *s->e; e->stage = DMSH_VK_STAGE_CS; e->key = s->key ^ vka_memu_tag(gl + 3 * soa);
+    *e = *s->e; e->stage = DMSH_VK_STAGE_CS; e->key = s->key ^ vka_memu_tag(gl + 3 * soa + (pid ? VKA_MEMU_NTAG : 0));
     e->flags &= (uint16_t)~DMSH_VK_F_GL_DEPTH;
     derive_init(v, s, e, mod, s->e->stage == DMSH_VK_STAGE_TS ? 3 : 1);
     return v;
@@ -141,57 +141,98 @@ void vka_memu_free_cs(vka_shader *s) {
 vka_shader *vka_memu_trial_cs(vka_shader *s, int form) {
     int gl = vka_memu_tag_gl(form), soa = vka_memu_tag_soa(form);
     if ((gl && !(s->e->flags & DMSH_VK_F_GL_DEPTH)) || !(vka_memu_orders(s) & (1u << soa))) return NULL;
-    return memu_make_cs(s, gl, soa, 1);
+    return memu_make_cs(s, gl, soa, 0, 1);
 }
-vka_shader *vka_memu_cs_of(vka_shader *s, int gl, int soa) {
-    vka_memu_sh *d = vka_memu_of(s); if (!d) return NULL;
+// A form for a primitive ID the pixel shader reads, on the mesh or pixel shader it is made from (few: one or two locations each). g_mu held
+static vka_shader *form_find(vka_shader *s, uint64_t key) { vka_shader *v = s->memu_next; while (v && v->key != key) v = v->memu_next; return v; }
+static vka_shader *form_put(vka_shader *s, vka_shader *v) {   // v, or the one another thread made meanwhile (v undone)
+    pthread_mutex_lock(&g_mu); vka_shader *h = form_find(s, v->key); if (!h) { v->memu_next = s->memu_next; s->memu_next = v; } pthread_mutex_unlock(&g_mu);
+    if (h) vka_memu_free_cs(v);
+    return h ? h : v;
+}
+vka_shader *vka_memu_cs_of(vka_shader *s, int gl, int soa, int pid) {
+    vka_memu_sh *d = vka_memu_of(s); if (!d || (pid && !d->L.pid)) return NULL;
     gl = gl && (s->e->flags & DMSH_VK_F_GL_DEPTH); soa = soa && !d->L.task;
-    pthread_mutex_lock(&g_mu); vka_shader *have = d->cs[gl][soa]; pthread_mutex_unlock(&g_mu);
+    pthread_mutex_lock(&g_mu); vka_shader *have = pid ? form_find(s, s->key ^ vka_memu_tag(gl + 3 * soa + VKA_MEMU_NTAG)) : d->cs[gl][soa]; pthread_mutex_unlock(&g_mu);
     if (have) return have;
-    vka_shader *v = memu_make_cs(s, gl, soa, 0); if (!v) return NULL;
+    vka_shader *v = memu_make_cs(s, gl, soa, pid, 0); if (!v) return NULL;
+    if (pid) return form_put(s, v);
     pthread_mutex_lock(&g_mu);
     if (d->cs[gl][soa]) { vka_shader *h = d->cs[gl][soa]; pthread_mutex_unlock(&g_mu); vka_memu_free_cs(v); return h; }
     d->cs[gl][soa] = v; pthread_mutex_unlock(&g_mu);
     return v;
 }
-vka_shader *vka_memu_vs_of(vka_shader *s, int soa) {
-    vka_memu_sh *d = vka_memu_of(s); if (!d || d->L.task) return NULL;
+vka_shader *vka_memu_vs_of(vka_shader *s, int soa, int pid) {
+    vka_memu_sh *d = vka_memu_of(s); if (!d || d->L.task || (pid && !d->L.pid)) return NULL;
+    if (pid && (vka_memu_vs_locs(&d->L) >> vka_memu_pid_at(pid) & 1)) return NULL;   // a prewarm record of an older library: the mesh writes that location itself now
     soa = soa ? 1 : 0;
-    pthread_mutex_lock(&g_mu); vka_shader *have = d->vs[soa]; pthread_mutex_unlock(&g_mu);
+    uint64_t key = s->key ^ vka_memu_tag(2 + 3 * soa + VKA_MEMU_NTAG * pid);
+    pthread_mutex_lock(&g_mu); vka_shader *have = pid ? form_find(s, key) : d->vs[soa]; pthread_mutex_unlock(&g_mu);
     if (have) return have;
-    char err[256] = ""; size_t on = 0;
-    uint32_t *o = vka_memu_vs(&d->L, soa, &on, err, sizeof err);
+    char err[256] = ""; size_t on = 0; vka_memu_layout L = d->L;
+    if (pid) vka_memu_layout_pid(&L, vka_memu_pid_at(pid), pid > 32);
+    uint32_t *o = vka_memu_vs(&L, soa, &on, err, sizeof err);
     VkShaderModule mod = o ? make_module(o, on) : VK_NULL_HANDLE; free(o);
     if (!mod) { VRED_ONCE("mesh shader %016llx: the vertex shader of its output not made (%s); its draws are skipped", (unsigned long long)s->key, err[0] ? err : "vkCreateShaderModule failed"); return NULL; }
-    vka_shader *v = malloc(sizeof *v);
+    vka_shader *v = malloc(sizeof *v + sizeof(dmsh_vk_entry));
     if (!v) { vk.vkDestroyShaderModule(V.dev, mod, NULL); return NULL; }
-    derive_init(v, s, &d->ve[soa], mod, 2);
-    memset(v->fcomp, 0xf, sizeof v->fcomp);
+    dmsh_vk_entry *e = (dmsh_vk_entry *)(v + 1); *e = d->ve[soa]; e->key = key;
+    derive_init(v, s, e, mod, 2);
+    memset(v->fcomp, 0xf, sizeof v->fcomp); v->memu_locs = vka_memu_vs_locs(&L);
+    if (pid) return form_put(s, v);
     pthread_mutex_lock(&g_mu);
     if (d->vs[soa]) { vka_shader *h = d->vs[soa]; pthread_mutex_unlock(&g_mu); vk.vkDestroyShaderModule(V.dev, mod, NULL); free(v); return h; }
     d->vs[soa] = v; pthread_mutex_unlock(&g_mu);
     return v;
 }
+// What pixel shader fs does with a mesh program's primitive ID (vka_memu_spv.h): its words are read once, at its first draw with a mesh shader that writes one
+int vka_memu_pid(vka_shader *ms, vka_shader *fs) {
+    vka_memu_sh *d = vka_memu_of(ms);
+    if (!d || !d->L.pid || !fs || !fs->e || fs->own_mod) return 0;   // (own_mod: mesh_cut's depth draw, a module that is not the library's: it reads the vertex pipeline's own ID)
+    pthread_mutex_lock(&g_mu); int st = fs->memu_pid; uint64_t in = fs->memu_locs; pthread_mutex_unlock(&g_mu);
+    if (!st) {
+        char err[256]; size_t nb = 0; uint32_t *w = vka_shader_memu_words(fs, &nb, err, sizeof err);
+        int r = w ? vka_memu_fs_pid_in(w, nb / 4) : -1; st = r < 0 || (r && !vka_memu_fs_input_locs(w, nb / 4, &in)) ? 4 : 1 + r;
+        free(w);
+        pthread_mutex_lock(&g_mu); fs->memu_locs = in; fs->memu_pid = (uint8_t)st; pthread_mutex_unlock(&g_mu);
+    }
+    if (st == 1) return 0;
+    uint32_t c = V.props.limits.maxFragmentInputComponents, cv = V.props.limits.maxVertexOutputComponents;
+    int loc = st == 4 ? -1 : vka_memu_pid_loc(&d->L, in, (int)((c < cv ? c : cv) / 4));
+    if (loc < 0) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VRED("mesh shader %016llx: the primitive ID it writes cannot be handed to pixel shader %016llx (%s); their draws are skipped",
+                                                                              (unsigned long long)ms->key, (unsigned long long)fs->key, st == 4 ? "its inputs are not known" : "no location is free"); return -1; }
+    return 1 + loc + (st == 3 ? 32 : 0);
+}
+// No own module: every module of it (variants, retypes) is made from the library's words like fs's, which lib_words then rewrites for e->reserved
+vka_shader *vka_memu_fs_of(vka_shader *fs, int loc) {
+    if (!fs || !fs->e || fs->own_mod || fs->e->reserved) return NULL;
+    uint64_t key = fs->key ^ vka_memu_tag_fs(loc);
+    pthread_mutex_lock(&g_mu); vka_shader *have = form_find(fs, key); pthread_mutex_unlock(&g_mu);
+    if (have) return have;
+    vka_shader *v = malloc(sizeof *v + sizeof(dmsh_vk_entry)); if (!v) return NULL;
+    dmsh_vk_entry *e = (dmsh_vk_entry *)(v + 1); *e = *fs->e; e->reserved = 1 + (uint32_t)loc;
+    vka_shader_own_init(v, fs, VK_NULL_HANDLE);
+    v->own_mod = 0; v->e = e; v->key = key; v->rs_fb = fs->rs_fb; v->rs_fetch = fs->rs_fetch;
+    static _Atomic int n; if (atomic_fetch_add(&n, 1) < 4) VLOGQ(draw, "pixel shader %016llx reads its mesh program's primitive ID at location %d", (unsigned long long)fs->key, loc);
+    return form_put(fs, v);
+}
 vka_shader *vka_memu_by_key(uint64_t key) {
-    for (int i = 0; i < VKA_MEMU_NTAG; i++) {
+    for (int i = 0; i < VKA_MEMU_NFORM; i++) {
         uint64_t k = key ^ vka_memu_tag(i);
         if (!vka_shader_lib_has(k)) continue;
         vka_shader *s = vka_shader_by_key(k); if (!s || !s->e || s->e->stage < DMSH_VK_STAGE_TS) continue;
-        return vka_memu_tag_vs(i) ? vka_memu_vs_of(s, vka_memu_tag_soa(i)) : vka_memu_cs_of(s, vka_memu_tag_gl(i), vka_memu_tag_soa(i));
+        return vka_memu_tag_vs(i) ? vka_memu_vs_of(s, vka_memu_tag_soa(i), vka_memu_tag_pid(i)) : vka_memu_cs_of(s, vka_memu_tag_gl(i), vka_memu_tag_soa(i), vka_memu_tag_pid(i));
     }
     return NULL;
 }
 
 int vka_memu_vs_feeds(vka_shader *vs, vka_shader *fs) {
     if (!vs || vs->memu != 2 || !fs || !fs->e || fs->e->stage != DMSH_VK_STAGE_FS) return 1;
-    uint64_t mk = vs->key ^ VKA_MEMU_KEY_VS; if (!vka_shader_lib_has(mk) && vka_shader_lib_has(mk ^ VKA_MEMU_KEY_SOA)) mk ^= VKA_MEMU_KEY_SOA;   // (either vertex order; the two forms write the same locations)
-    vka_shader *ms = vka_shader_by_key(mk); vka_memu_sh *d = ms ? vka_memu_of(ms) : NULL;
-    if (!d) return 1;
     char err[128]; size_t nb = 0; uint64_t in = 0;
     uint32_t *w = vka_shader_memu_words(fs, &nb, err, sizeof err);   // (the pixel shader's base words; their inputs are every module's)
     int known = w && vka_memu_fs_input_locs(w, nb / 4, &in);
     free(w);
-    return !known || !(in & ~vka_memu_vs_locs(&d->L));
+    return !known || !(in & ~vs->memu_locs);
 }
 
 // ---------- The arena ----------
@@ -340,7 +381,7 @@ static int arena_limits(uint32_t *start, uint32_t *maxw) {
 unsigned vka_memu_orders(vka_shader *s) {
     char err[256] = ""; vka_memu_sh info = {0};
     memu_describe(s, &info, err, sizeof err);
-    if (info.state < 0) return 0;
+    if (info.state < 0 || info.L.pid) return 0;   // (a mesh program that writes a primitive ID: which form it takes is the pixel shader's to say, not known here; not predicted)
     if (info.L.task || !VKA_ENV("DM_VK_MESH_EMU_SOA", 0)) return 1;
     uint32_t start, maxw, limit = V.props.limits.maxDrawIndexedIndexValue;
     arena_limits(&start, &maxw);

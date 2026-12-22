@@ -1,6 +1,7 @@
 """Mesh draws through compute (dm/gfx/vk_android/vka_memu*.c; docs/reference/rendering.md "Mesh draws through compute"): the generated headers are what their sources give
 (the helper passes' SPIR-V from memu/*.comp, the test fixtures from dm/host/tests/memu/*.spvasm; skipped without glslangValidator / spirv-as), the record words the C header and
-the GLSL passes share are one set, and the switches are documented. The SPIR-V conversion itself is checked by dm/host/tests t_android_memu."""
+the GLSL passes share are one set, the keys of the derived shaders are distinct, and the switches are documented. The SPIR-V conversion itself is checked by dm/host/tests
+t_android_memu."""
 import os
 import re
 import shutil
@@ -53,6 +54,33 @@ class Memu(unittest.TestCase):
             if src.suffix in ('.comp', '.glsl'):
                 for name in re.findall(r'VKA_MEMU_\w+', src.read_text()):
                     self.assertIn(name, abi, '%s uses %s' % (src.name, name))
+
+    @unittest.skipUnless(shutil.which('cc'), 'needs a C compiler')
+    def test_form_keys(self):
+        # Every derived shader has a key of its own in the pipeline table and the prewarm list: the forms of a mesh shader without its primitive ID (as they were before
+        # it was known: old lists name them), those with it at each location, and the pixel shader that reads it there
+        h = (VKA / 'vka_memu.h').read_text()
+        tags = h[h.index('#define VKA_MEMU_KEY_CS'):h.index('vka_memu_sh *vka_memu_of')]
+        main = r'''
+int main(void) {
+    static uint64_t t[VKA_MEMU_NFORM + 33]; int n = 1;   // (t[0] = 0: the shader itself)
+    for (int i = 0; i < VKA_MEMU_NFORM; i++) {
+        if (vka_memu_tag_pid(i) > 1 && !vka_memu_tag_vs(i)) continue;   // (one compute form for every location)
+        t[n++] = vka_memu_tag(i);
+        if (vka_memu_tag_soa(i) != (i / 3) % 2 || vka_memu_tag_pid(i) != i / 6) return 1;
+    }
+    for (int loc = 0; loc < 32; loc++) t[n++] = vka_memu_tag_fs(loc);
+    if (n != 1 + 6 + 4 + 2 * 64 + 32) return 2;
+    for (int i = 0; i < n; i++) for (int j = 0; j < i; j++) if (t[i] == t[j]) return 3;
+    for (int i = 0; i < 6; i++) if (vka_memu_tag(i) != ((i % 3 == 2 ? VKA_MEMU_KEY_VS : VKA_MEMU_KEY_CS ^ (i % 3 ? VKA_MEMU_KEY_GL : 0)) ^ (i >= 3 ? VKA_MEMU_KEY_SOA : 0))) return 4;
+    return 0;
+}
+'''
+        with tempfile.TemporaryDirectory() as td:
+            src, exe = Path(td) / 'keys.c', Path(td) / 'keys'
+            src.write_text('#include <stdint.h>\n' + tags + main)
+            subprocess.run(['cc', '-Wall', '-Werror', '-o', str(exe), str(src)], check=True)
+            self.assertEqual(subprocess.run([str(exe)]).returncode, 0)
 
     def test_switches_documented(self):
         env = (REPO / 'docs/env_switches.tsv').read_text()

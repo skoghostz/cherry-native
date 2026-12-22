@@ -1,6 +1,6 @@
 // NVN2 task and mesh draws through compute (dm/gfx/vk_android/vka_memu_spv.c), on the Mac: the hand-written fixtures in memu/ (the translator's task and mesh forms:
 // triangles with a payload and the workgroup ID, points with a point size, a per-primitive location and the cull array, a task module, a pixel shader of a
-// per-primitive input) converted (the task / mesh module to GLCompute, the vertex shader of each mesh layout, the pixel shader made flat), checked by structure and,
+// per-primitive input, a mesh and a pixel shader of a primitive ID) converted (the task / mesh module to GLCompute, the vertex shader of each mesh layout, the pixel shader made flat), checked by structure and,
 // when spirv-val is on the PATH, by validation (--target-env vulkan1.3). DM_VK_MEMU_LIB=<dmsh_vk.lib> converts and validates every task and mesh module of a real
 // library and every pixel shader of per-primitive inputs, as the replay makes them (the specialization constants folded first, GL depth 0 and 1); with DM_VK_MEMU_OUT=<folder>
 // each module (GL depth 0) is written there as <key>.in.spv (folded) and <key>.cs.spv / .vs.spv / .flat.spv, for a look with spirv-dis or an interpreter.
@@ -45,12 +45,13 @@ static void dump(const char *tag, const char *kind, const uint32_t *w, size_t n)
     char p[1024]; snprintf(p, sizeof p, "%s/%s.%s.spv", g_out, tag, kind);
     FILE *f = fopen(p, "wb"); if (f) { fwrite(w, 4, n, f); fclose(f); }
 }
-static int convert1(const uint32_t *w, size_t nw, int gl, int soa, const char *tag, vka_memu_layout *L) {
+static int convert1(const uint32_t *w, size_t nw, int gl, int form, const char *tag, vka_memu_layout *L) {
     char err[256]; size_t fn = 0; uint32_t *fz = vka_spv_spec_freeze(w, nw, 0, (uint32_t)gl, &fn);
     const uint32_t *src = fz ? fz : w; size_t sn = fz ? fn : nw;
     if (!vka_memu_layout_of(src, sn, L, err, sizeof err)) { printf("  %s: layout refused: %s\n", tag, err); free(fz); return 0; }
-    size_t on = 0; uint32_t *o = vka_memu_cs(src, sn, soa, &on, err, sizeof err);
-    int ok = o != NULL, out = g_out && !gl && !soa;
+    int soa = form & 1; if (form & VKA_MEMU_FORM_PID) vka_memu_layout_pid(L, vka_memu_pid_loc(L, 0, 32), 0);
+    size_t on = 0; uint32_t *o = vka_memu_cs(src, sn, form, &on, err, sizeof err);
+    int ok = o != NULL, out = g_out && !gl && !form;
     if (out) dump(tag, "in", src, sn);
     if (o && out) dump(tag, "cs", o, on);
     CHECK(o, "%s: converted (%s)", tag, err);
@@ -71,11 +72,16 @@ static int convert1(const uint32_t *w, size_t nw, int gl, int soa, const char *t
     free(fz);
     return ok;
 }
-// Both vertex orders (DM_VK_MESH_EMU_SOA 0 and 1)
+// Both vertex orders (DM_VK_MESH_EMU_SOA 0 and 1); a mesh module that writes a primitive ID also with it stored, both orders
 static int convert(const uint32_t *w, size_t nw, int gl, const char *tag, vka_memu_layout *L) {
     char t2[200]; snprintf(t2, sizeof t2, "%s_soa", tag);
-    int a = convert1(w, nw, gl, 0, tag, L), b = convert1(w, nw, gl, 1, t2, L);
-    return a && b;
+    int a = convert1(w, nw, gl, 0, tag, L), b = convert1(w, nw, gl, 1, t2, L), c = 1;
+    if (L->pid) {
+        vka_memu_layout P; char t3[200]; snprintf(t3, sizeof t3, "%s_pid", tag);
+        c = convert1(w, nw, gl, VKA_MEMU_FORM_PID, t3, &P); c &= convert1(w, nw, gl, VKA_MEMU_FORM_PID | 1, t3, &P);
+        CHECK(P.pid == 2 && !P.indexed && P.pw == L->pw + 1, "%s: the primitive ID stored: expanded, one word more a primitive", tag);
+    }
+    return a && b && c;
 }
 
 // Where the compute form stores a vertex's words and where the vertex shader reads them (vka_memu_spv.h, the helpers both generators are built on), in both vertex
@@ -334,6 +340,50 @@ static void t_recording(void) {
     }
 }
 
+// The built-in PrimitiveId a mesh program writes: nothing of it where the pixel shader does not read it, else stored per primitive and handed on as a flat value at a
+// location neither uses, which the pixel shader reads in the built-in's place
+static void t_pid(void) {
+    char err[256]; vka_memu_layout L, P; size_t n, pn, on; const size_t mn = sizeof MEMU_MESH_PID / 4, fn = sizeof MEMU_FS_PID / 4;
+    CHECK(vka_memu_layout_of(MEMU_MESH_PID, mn, &L, err, sizeof err) && L.pid == 1 && L.indexed && L.pw == 3 && vka_memu_vs_locs(&L) == 0x1, "mesh of a primitive ID: indexed as read (%s)", err);
+    CHECK(vka_memu_pid_loc(&L, 0x1, 32) == 1 && vka_memu_pid_loc(&L, 0x6, 32) == 3 && vka_memu_pid_loc(&L, 0xfffffffeu, 32) == -1 && vka_memu_pid_loc(&L, 0x1, 1) == -1,
+          "the location: the lowest neither uses, within the device's");
+    P = L; vka_memu_layout_pid(&P, 1, 0);
+    CHECK(P.pid == 2 && !P.indexed && P.pw == 4 && vka_memu_vs_locs(&P) == 0x3, "stored: expanded, 4 words a primitive, location 1 written");
+    uint32_t rec[32] = {0}; vka_memu_rec_mesh(&P, rec);
+    CHECK(rec[VKA_MEMU_R_PSTRIDE] == 32 * 8 + 64 * 4 && rec[VKA_MEMU_R_DRAWV] == 192 && (rec[VKA_MEMU_R_FLAGS] & VKA_MEMU_F_INTERLEAVED), "its record words");
+    P = L; P.pid = 0; vka_memu_layout_pid(&P, 1, 0); CHECK(!P.pid && P.indexed && P.pw == 3, "a layout without one stays as it is");
+    uint32_t *a = vka_memu_cs(MEMU_MESH_PID, mn, 0, &n, err, sizeof err), *b = vka_memu_cs(MEMU_MESH_PID, mn, VKA_MEMU_FORM_PID, &pn, err, sizeof err);
+    CHECK(a && b && count_op(b, pn, 62) == count_op(a, n, 62) + 2, "the two ID stores are in the stored form alone");
+    free(a); free(b);
+    a = vka_memu_cs(MEMU_MESH_TRI, sizeof MEMU_MESH_TRI / 4, 0, &n, err, sizeof err); b = vka_memu_cs(MEMU_MESH_TRI, sizeof MEMU_MESH_TRI / 4, VKA_MEMU_FORM_PID, &pn, err, sizeof err);
+    CHECK(a && b && n == pn && !memcmp(a, b, n * 4), "a mesh module without one: the same words either way");
+    free(a); free(b);
+    CHECK(vka_memu_layout_of(MEMU_MESH_PTS, sizeof MEMU_MESH_PTS / 4, &P, err, sizeof err), "points"); P.pid = 1;   // (next to a cull word and a per-primitive location)
+    for (int k = 0; k < 2; k++) {
+        vka_memu_layout Q = k ? P : L; vka_memu_layout_pid(&Q, vka_memu_pid_loc(&Q, 0x1, 32), k);
+        uint32_t *v = vka_memu_vs(&Q, k, &on, err, sizeof err);
+        CHECK(v && count_dec(v, on, 14) == 1 && count_dec(v, on, 30) == 2 && validate(v, on, "pid_vs"), "vertex shader of a primitive ID as %s (%s)", k ? "a uint" : "an int", err);
+        free(v);
+    }
+    // the pixel shader
+    CHECK(vka_memu_fs_pid_in(MEMU_FS_PID, fn) == 1 && vka_memu_fs_pid_in(MEMU_FS_PRIM, sizeof MEMU_FS_PRIM / 4) == 0 && vka_memu_fs_pid_in(MEMU_MESH_PID, mn) == -1, "who reads one: an int, none, no pixel shader");
+    CHECK(!vka_memu_fs_pid(MEMU_FS_PID, fn, 1, &on, err, sizeof err) && err[0], "still per primitive: refused");
+    CHECK(!vka_memu_fs_pid(MEMU_FS_PRIM, sizeof MEMU_FS_PRIM / 4, 1, &on, err, sizeof err) && err[0], "nothing to move: refused");
+    uint32_t *f = vka_memu_fs_flat(MEMU_FS_PID, fn, &n, err, sizeof err), *o = f ? vka_memu_fs_pid(f, n, 1, &on, err, sizeof err) : NULL; uint64_t in = 0;
+    CHECK(o, "pixel shader of a primitive ID moved (%s)", err); if (!o) { free(f); return; }
+    int geo = 0; for (size_t i = 5; i < on; i += o[i] >> 16) geo |= (o[i] & 0xffff) == 17 && o[i + 1] == 2;
+    CHECK(count_dec(o, on, 11) == 0 && count_dec(o, on, 14) == 1 && count_dec(o, on, 30) == 3 && !geo && on == n - 2, "location 1 and Flat in the built-in's place, Geometry gone");
+    CHECK(vka_memu_fs_input_locs(o, on, &in) && in == 0x3 && vka_memu_fs_pid_in(o, on) == 0 && validate(o, on, "fs_pid"), "it reads locations 0 and 1, valid");
+    free(o);
+    for (size_t i = 5; i < n; i += f[i] >> 16) {   // as a uint (the module's only integer type), its Flat made RelaxedPrecision
+        if ((f[i] & 0xffff) == 21) f[i + 3] = 0;
+        if ((f[i] & 0xffff) == 71 && f[i + 2] == 14) f[i + 2] = 0;
+    }
+    o = vka_memu_fs_pid(f, n, 5, &on, err, sizeof err);
+    CHECK(vka_memu_fs_pid_in(f, n) == 2 && o && count_dec(o, on, 14) == 1, "a uint ID not decorated Flat gets it");
+    free(o); free(f);
+}
+
 int main(void) {
     setenv("DM_VK_MEMU_TASK_GUARD", "1", 1);
     g_val = system("spirv-val --version >/dev/null 2>&1") == 0;
@@ -341,6 +391,7 @@ int main(void) {
     t_order();
     t_size();
     t_feeds();
+    t_pid();
     t_sink();
     char err[256]; vka_memu_layout L; size_t on;
     if (vka_memu_layout_of(MEMU_MESH_TRI, sizeof MEMU_MESH_TRI / 4, &L, err, sizeof err)) t_vaddr(&L, "mesh_tri");
@@ -362,6 +413,7 @@ int main(void) {
     convert(MEMU_MESH_TRI, sizeof MEMU_MESH_TRI / 4, 0, "mesh_tri", &L);
     convert(MEMU_MESH_PTS, sizeof MEMU_MESH_PTS / 4, 0, "mesh_pts", &L);
     convert(MEMU_TASK, sizeof MEMU_TASK / 4, 0, "task", &L);
+    convert(MEMU_MESH_PID, sizeof MEMU_MESH_PID / 4, 0, "mesh_pid", &L);
     {   // Elect lane three instead of zero. The conversion must preserve the election and the other payload writes.
         uint32_t task[sizeof MEMU_TASK / 4], three = 0, eq = 0;
         memcpy(task, MEMU_TASK, sizeof task);
@@ -454,7 +506,7 @@ int main(void) {
     const char *lp = getenv("DM_VK_MEMU_LIB"); g_out = getenv("DM_VK_MEMU_OUT");
     if (lp) {
         vka_shlib S; CHECK(vka_shlib_open(&S, lp, NULL, NULL, NULL, NULL, err, sizeof err), "%s: %s", lp, err);
-        int nt = 0, nm = 0, nf = 0, bad = 0, refused = 0, nidx = 0, npts = 0, nprim = 0;
+        int nt = 0, nm = 0, nf = 0, bad = 0, refused = 0, nidx = 0, npts = 0, nprim = 0, nmpid = 0, npid = 0;
         for (uint32_t i = 0; S.h && i < S.h->entry_count; i++) {
             const dmsh_vk_entry *e = &S.ent[i];
             int ts = e->stage == DMSH_VK_STAGE_TS, ms = e->stage == DMSH_VK_STAGE_MS, fs = e->stage == DMSH_VK_STAGE_FS && (e->flags & DMSH_VK_F_MESH_PRIM);
@@ -462,22 +514,25 @@ int main(void) {
             const dmsh_vk_module *m = vka_shlib_module(&S, e, DMSH_VK_MOD_BASE); if (!m) continue;
             size_t nb; uint32_t *w = vka_shlib_spirv(&S, m, &nb, err, sizeof err); if (!w) { bad++; continue; }
             char tag[64]; snprintf(tag, sizeof tag, "%s_%016llx", ts ? "ts" : ms ? "ms" : "fs", (unsigned long long)e->key);
-            if (fs) { nf++; uint32_t *o = vka_memu_fs_flat(w, nb / 4, &on, err, sizeof err); if (!o || !validate(o, on, tag)) { bad++; if (!o) printf("  %s: %s\n", tag, err); } if (o) { dump(tag, "in", w, nb / 4); dump(tag, "flat", o, on); } free(o); }
+            if (fs) { nf++; uint32_t *o = vka_memu_fs_flat(w, nb / 4, &on, err, sizeof err); if (!o || !validate(o, on, tag)) { bad++; if (!o) printf("  %s: %s\n", tag, err); } if (o) { dump(tag, "in", w, nb / 4); dump(tag, "flat", o, on); }
+                size_t pn; uint32_t *p = o && vka_memu_fs_pid_in(o, on) ? vka_memu_fs_pid(o, on, 30, &pn, err, sizeof err) : NULL;
+                if (p) { npid++; if (!validate(p, pn, tag)) bad++; } else if (o && vka_memu_fs_pid_in(o, on)) { bad++; printf("  %s: %s\n", tag, err); }
+                free(p); free(o); }
             else {
                 for (int gl = 0; gl < 2; gl++) {
                     if (gl && !(e->flags & DMSH_VK_F_GL_DEPTH)) break;
                     char t2[80]; snprintf(t2, sizeof t2, "%s_gl%d", tag, gl);
                     vka_memu_layout L2; char e2[256];
                     if (!vka_memu_layout_of(w, nb / 4, &L2, e2, sizeof e2)) { refused++; if (refused <= 8) printf("  %s refused: %s\n", tag, e2); break; }
-                    if (!gl) { if (ts) nt++; else { nm++; nidx += L2.indexed; npts += L2.points; nprim += L2.nploc > 0; } }
+                    if (!gl) { if (ts) nt++; else { nm++; nidx += L2.indexed; npts += L2.points; nprim += L2.nploc > 0; nmpid += L2.pid; } }
                     if (!convert(w, nb / 4, gl, gl ? t2 : tag, &L2)) bad++;
                     if (!gl && ms) t_vaddr(&L2, tag);
                 }
             }
             free(w);
         }
-        printf("t_android_memu: %s: %d task and %d mesh modules converted (%d indexed, %d points, %d with per-primitive values), %d pixel shaders made flat; %d refused, %d failed\n",
-               lp, nt, nm, nidx, npts, nprim, nf, refused, bad);
+        printf("t_android_memu: %s: %d task and %d mesh modules converted (%d indexed, %d points, %d with per-primitive values, %d with a primitive ID), %d pixel shaders made flat (%d read a primitive ID); %d refused, %d failed\n",
+               lp, nt, nm, nidx, npts, nprim, nmpid, nf, npid, refused, bad);
         CHECK(!bad, "every module of the library converts and validates");
         vka_shlib_close(&S);
     }

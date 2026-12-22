@@ -26,8 +26,8 @@
 enum { MEMU_MAX = VKA_MEMU_ORDER_MAX };
 // occ: a draw of a task shader the occlusion test lists, with the source of its header (below: obuf / ooff its bank's rows 3-6 and row 771 in placed guest RAM, ovp its
 // viewport and depth range as drawn, oflags its depth fixup); ohdr: its header's place + 1 in the batch's pyramid buffer (0: it binds a header saying there is none)
-typedef struct { int ok, rec, indexed, points, soa, task, mesh; vka_shader *vs, *ts, *ms, *tcs, *mcs; vka_layout tl, ml; VkPipeline tp, mp;
-                 int occ, ohdr; uint32_t oflags; float ovp[6]; VkBuffer obuf[2]; VkDeviceSize ooff[2]; } memu_ent;   // soa: its vertex order
+typedef struct { int ok, rec, indexed, points, soa, pid, task, mesh; vka_shader *vs, *ts, *ms, *tcs, *mcs; vka_layout tl, ml; VkPipeline tp, mp;
+                 int occ, ohdr; uint32_t oflags; float ovp[6]; VkBuffer obuf[2]; VkDeviceSize ooff[2]; } memu_ent;   // soa: its vertex order; pid: the primitive ID its pixel shader reads (vka_memu_pid)
 // soa, search: the batch's DM_VK_MESH_EMU_SOA and DM_VK_MESH_EMU_SEARCH, read once at its start, so a batch's compute forms, vertex shaders and records agree
 // occ_*: the occlusion test's (below): occ_on its switch, read at the batch's start; occ_rt the targets of the pass about to open; occ_clr a depth clear met in the
 // look-ahead; occ_dep that pass's depth image looked at (1 usable: occ_im level occ_lv, layer occ_l0, occ_w x occ_h); occ_n the listed draws with a header source;
@@ -346,14 +346,20 @@ int vka_memu_batch(int phase, const vka_dstate *d, const p_draw *dw, const uint8
         }
         vka_memu_sh *mi = vka_memu_of(ms), *ti = ts ? vka_memu_of(ts) : NULL;
         if (!mi || (ts && !ti)) return 1;
+        // A mesh shader that writes a primitive ID: stored, and the draw expanded, only for a pixel shader that reads it (vka_memu_pid); the draw site asks again
+        vka_memu_layout L = mi->L; vka_shader *ps = NULL; unsigned pb = 0;
+        if (L.pid && resolve(d->bst[1], 1, &ps, &pb) && !pb && (E->pid = vka_memu_pid(ms, ps))) {
+            if (E->pid < 0) return 1;
+            vka_memu_layout_pid(&L, vka_memu_pid_at(E->pid), E->pid > 32);
+        }
         // Component-major where the batch says so and an indexed draw's indices fit (vka_memu_soa_fits: the arena's size, the device's maxDrawIndexedIndexValue)
-        E->soa = MB.soa && vka_memu_soa_fits(&mi->L, MB.cap, V.props.limits.maxDrawIndexedIndexValue);
-        E->ts = ts; E->ms = ms; E->vs = vka_memu_vs_of(ms, E->soa); E->mcs = vka_memu_cs_of(ms, !vka_depth_zero(), E->soa); E->tcs = ts ? vka_memu_cs_of(ts, 0, 0) : NULL;
+        E->soa = MB.soa && vka_memu_soa_fits(&L, MB.cap, V.props.limits.maxDrawIndexedIndexValue);
+        E->ts = ts; E->ms = ms; E->vs = vka_memu_vs_of(ms, E->soa, E->pid); E->mcs = vka_memu_cs_of(ms, !vka_depth_zero(), E->soa, E->pid); E->tcs = ts ? vka_memu_cs_of(ts, 0, 0, 0) : NULL;
         if (!E->vs || !E->mcs || (ts && !E->tcs)) return 1;
         vka_shader *c5[VKA_NSTAGE] = {0};
         c5[5] = E->mcs; if (!vka_layout_of(c5, 1, &E->ml) || !(E->mp = vka_cs_pipeline(E->mcs, &E->ml))) return 1;
         if (ts) { c5[5] = E->tcs; if (!vka_layout_of(c5, 1, &E->tl) || !(E->tp = vka_cs_pipeline(E->tcs, &E->tl))) return 1; }
-        vka_memu_rec_mesh(&mi->L, r);
+        vka_memu_rec_mesh(&L, r);
         r[VKA_MEMU_R_FLAGS] |= (ts ? VKA_MEMU_F_TASK : 0) | (MB.search ? 0 : VKA_MEMU_F_SEARCH_FULL); r[VKA_MEMU_R_WT] = ts ? ti->L.payload_words : 0;
         r[VKA_MEMU_R_MAXG] = V.cs_groups < 65535 ? V.cs_groups : 65535;
         if (dw->ind) {   // {count, first}, as the GPU holds it now
@@ -362,7 +368,7 @@ int vka_memu_batch(int phase, const vka_dstate *d, const p_draw *dw, const uint8
             VkBufferCopy c = {o, MB.rec.off + ((VkDeviceSize)E->rec * VKA_MEMU_REC_WORDS + VKA_MEMU_R_COUNT) * 4, 8}; vk.vkCmdCopyBuffer(g_cb, b, MB.rec.buf, 1, &c);
         } else { r[VKA_MEMU_R_COUNT] = dw->count > 0 ? (uint32_t)dw->count : 0; r[VKA_MEMU_R_FIRST] = dw->first > 0 ? (uint32_t)dw->first : 0; }
         MB.writes |= writes;
-        E->indexed = mi->L.indexed; E->points = mi->L.points; E->ok = 1; MB.ntask += ts != NULL;
+        E->indexed = L.indexed; E->points = L.points; E->ok = 1; MB.ntask += ts != NULL;
         if (ts) { MB.missing[ei] = 1; MB.pending++; } vka_memu_n_soa += E->soa != 0; vka_memu_n_soa_no += MB.soa && !E->soa;
         if (MB.occ_on && ts && occ_listed(ts->key)) occ_add(d, E);   // DM_VK_MESH_OCCLUSION (above)
         return 1;
