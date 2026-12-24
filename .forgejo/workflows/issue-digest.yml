@@ -1,68 +1,52 @@
-# Automatic log analysis on players' issues: when an issue is opened or edited or gets a comment, dm/tools/issue_digest_comment.py digests every log in it
-# (scripts/issue_digest.py, dm/tools/log_digest.py) and posts the result as one comment, which later runs edit. An issue without a log gets no comment.
-# Run by hand (Actions › issue-digest › Run workflow) it does every open issue, or the issue numbers given: for issues from before it ran, or after a
-# change to the digest (comments whose text would not change are left alone).
-# Forgejo runs only .forgejo/workflows when the folder exists, so the GitHub workflows in .github/workflows do not run on Forgejo.
-# Needs: Actions on for the repository, a runner with the `docker` label, and the secret ISSUE_DIGEST_TOKEN (a token of the account that should post,
-# scope write:issue) or, without it, the run's own token. The logs are untrusted input: the job reads them as text only, with no other secret.
-name: issue-digest
-
+name: build-driver-libs
 on:
-  issues:
-    types: [opened, edited, reopened]
-  issue_comment:
-    types: [created, edited]
   workflow_dispatch:
-    inputs:
-      issues:
-        description: 'open (every open issue) or issue numbers separated by spaces'
-        required: true
-        default: 'open'
-
-permissions:
-  issues: write
-  contents: read
-
-concurrency:
-  group: issue-digest-${{ github.event.issue.number }}
-  cancel-in-progress: true
 
 jobs:
-  digest:
-    # Issues only (a pull request's comments come as issue_comment too), and never the job's own comment
-    if: >-
-      ${{ !github.event.issue.pull_request &&
-          (github.event_name != 'issue_comment' || !contains(github.event.comment.body, 'bananative-issue-digest')) }}
-    runs-on: docker
-    container:
-      image: node:20-bookworm   # python3 is in the image; the tools need nothing outside its standard library
-    timeout-minutes: 60   # a hand run over every open issue takes longer than one issue
+  build:
+    runs-on: ubuntu-latest
     steps:
-      - uses: https://code.forgejo.org/actions/checkout@v4
-        with:
-          sparse-checkout-cone-mode: false
-          sparse-checkout: |
-            /scripts/issue_digest.py
-            /scripts/bug_report.py
-            /dm/tools/issue_digest_comment.py
-            /dm/tools/log_digest.py
-            /dm/tools/log_rules.tsv
-            /dm/tools/log_noise.tsv
-            /docs/agents/symptoms.md
-            /dm/games/*/game.tsv
-            /dm/gfx/nvn/dmsh_chain.h
-      - name: Digest the issue's logs and comment
-        env:
-          FORGEJO_TOKEN: ${{ secrets.ISSUE_DIGEST_TOKEN || github.token }}
-          BN_FORGEJO: ${{ github.server_url }}
-          BN_FORGEJO_REPO: ${{ github.repository }}
-          ISSUE: ${{ github.event.issue.number }}
-          ISSUES: ${{ inputs.issues }}
+      - uses: actions/checkout@v4
+      - name: Install NDK
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;28.2.13676358" > /dev/null
+      - name: Build
         run: |
-          export BN_ISSUES_DIR="$(mktemp -d)"
-          if [ -n "$ISSUE" ]; then python3 dm/tools/issue_digest_comment.py "$ISSUE"
-          elif [ "$ISSUES" = open ]; then python3 dm/tools/issue_digest_comment.py --open
-          else
-            case "$ISSUES" in *[!0-9\ ]*|'') echo "issues: give 'open' or numbers"; exit 2;; esac
-            python3 dm/tools/issue_digest_comment.py $ISSUES
+          mkdir -p ci
+          cat > ci/CMakeLists.txt <<'EOF'
+          cmake_minimum_required(VERSION 3.22)
+          project(driverlibs C CXX)
+          set(ADT ${REPO}/dm/third_party/libadrenotools)
+          add_link_options(-Wl,-z,max-page-size=16384)
+          add_library(nx_linkernsbypass STATIC ${ADT}/lib/linkernsbypass/android_linker_ns.cpp ${ADT}/lib/linkernsbypass/elf_soname_patcher.cpp)
+          target_include_directories(nx_linkernsbypass PUBLIC ${ADT}/lib/linkernsbypass)
+          target_compile_options(nx_linkernsbypass PRIVATE -O2 -w -fPIC)
+          add_library(nxadreno SHARED ${ADT}/src/driver.cpp)
+          target_include_directories(nxadreno PRIVATE ${ADT}/include ${ADT})
+          target_compile_options(nxadreno PRIVATE -O2 -w)
+          target_link_libraries(nxadreno PRIVATE nx_linkernsbypass android log dl)
+          add_library(hook_impl SHARED ${ADT}/src/hook/hook_impl.cpp ${REPO}/android/host/adreno_binder_compat.c)
+          target_include_directories(hook_impl PRIVATE ${ADT}/include)
+          target_compile_options(hook_impl PRIVATE -O2 -w)
+          target_link_options(hook_impl PRIVATE -Wl,-z,global -Wl,--exclude-libs,libnx_linkernsbypass.a)
+          set_target_properties(hook_impl PROPERTIES CXX_VISIBILITY_PRESET hidden)
+          target_link_libraries(hook_impl PRIVATE nx_linkernsbypass android log dl)
+          add_library(main_hook SHARED ${ADT}/src/hook/main_hook.c)
+          target_include_directories(main_hook PRIVATE ${ADT}/include)
+          target_compile_options(main_hook PRIVATE -O2 -w)
+          target_link_options(main_hook PRIVATE -Wl,-z,global)
+          target_link_libraries(main_hook PRIVATE hook_impl)
+          EOF
+          cmake -S ci -B out -DREPO="$GITHUB_WORKSPACE" \
+            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_HOME/ndk/28.2.13676358/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-29 \
+            -DANDROID_STL=c++_static -DCMAKE_BUILD_TYPE=Release
+          cmake --build out -j4
+          # Android 10 fix check: these pointers must not be exported
+          if "$ANDROID_HOME"/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf --dyn-syms -W out/libhook_impl.so \
+             | grep -wE 'android_link_namespaces|android_link_namespaces_all_libs|android_get_exported_namespace'; then
+            echo "fix not applied"; exit 1
           fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: driver-libs
+          path: out/*.so
