@@ -29,6 +29,11 @@ mem_stack	0x10000000
 app_pool	0x240000000
 # the NPDM declares 20 MB of system resource, so virtual address memory is on
 sys_resource	0x1400000
+# on 12 GiB-class Android devices: place large pools by 16 MiB parts, cap the texture cache at 512 MiB, report 5.5 GiB so RE Engine's startup allocator does not abort, and drop the finest mip of large BC textures
+low_ram_place_part_mb	256
+low_ram_img_cache_max_mb	512
+low_ram_app_pool_mb	5632
+tex_soft	on
 
 # ---- Shader split ----
 # RE Engine: the shaders are SDF definitions inside the KPKA PAKs (shader_split.py kpka_jobs / sdf_shaders), in a third layout (0x60-byte stage record headers)

@@ -217,6 +217,7 @@ void vka_pso_clean_exit(void) {
     pthread_mutex_lock(&g_unf_mu);
     g_spec_exiting = 1;
     if (g_busy.n) { unlink(g_busy_path); g_busy.n = 0; }
+    if (g_bary_busy.n) { unlink(g_bary_busy_path); g_bary_busy.n = 0; }
     if (g_pbusy.n) unlink(g_pbusy_path);
     pthread_mutex_unlock(&g_unf_mu);
 }

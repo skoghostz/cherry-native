@@ -155,7 +155,8 @@ final class LayerGuard {
      * until its first shaders exist, so the first minutes are what the player waits for
      */
     static int procs(int cores, int thermal, int pending, float headroom) {
-        if (cores >= 6 && pending >= MANY_PENDING && thermal < THERMAL_SEVERE && !(headroom >= HEADROOM_WARM)) return Math.max(2, Math.min(MAX_PROCS, cores / 2));
+        if (headroom >= HEADROOM_WARM) return 1;
+        if (cores >= 6 && pending >= MANY_PENDING && thermal < THERMAL_SEVERE) return Math.max(2, Math.min(MAX_PROCS, cores / 2));
         return cores >= 6 && thermal < THERMAL_LIGHT ? 2 : 1;
     }
 

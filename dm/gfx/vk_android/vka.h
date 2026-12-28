@@ -158,6 +158,9 @@ typedef struct {
     int sparse_res;                                // sparse residency images can be made (vka_sparse.c): binding on the queue, 2D residency, standard block shape, strict non-resident reads
     uint64_t tl_queued;                             // the highest timeline value a vkQueueSubmit so far signals (under qmu): what a later submission on the queue may wait for
     int tl_host;                                    // the GPU signals no timeline: submissions get fences and the host signals their values (vka_dev.c "Host-signalled timelines")
+    int vrs;                                        // DM_VK_VRS: pipeline fragment shading rate on (vka_dev.c, vka_draw.c vrs_pass)
+    uint32_t vrs_max;                               // largest square fragment size (min(maxWidth, maxHeight))
+    PFN_vkCmdSetFragmentShadingRateKHR cmd_fsr;
 } vka_dev;
 extern vka_dev V;
 // Custom GPU drivers (vka_driver.c): DM_VK_DRIVER=<folder with meta.json, or a .so> loads that driver through libadrenotools (restart only); unset, empty or "system" = the
@@ -316,6 +319,7 @@ static inline int vka_indirect_range(uint64_t addr, uint64_t size, VkBuffer *b, 
     return size && vka_buffer_run(addr, size, b, o, NULL) == size;
 }
 uint64_t vka_addr_run(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *off);   // bytes from addr (at most len) in the segment that holds addr, 0 = none
+uint64_t vka_addr_unknown(uint64_t addr, uint64_t min_len, VkBuffer *buf, VkDeviceSize *off);   // unknown-length GPU index/vertex lookup across NVN virtual pool segments (#4199)
 extern _Atomic uint32_t vka_seg_gen;   // vka_mem.c: bumped when a segment's buffer is destroyed (views over segment buffers are made again)
 void vka_mem_join_due(void);   // the replay thread at a submission's start: joins the parts of pools placed by parts that a range given to the GPU lies across (vka_mem.c)
 int vka_pool_bda(uint64_t addr, VkDeviceAddress *bda);   // the device address of a pool byte (the table the binding side reads)
@@ -639,6 +643,7 @@ VkSampler vka_samp_default(void);                   // the sampler an unbound sa
 #include "vka_shlib.h"
 #include "vka_bind.h"
 #include "vka_memu.h"
+#include "vka_spvpatch.h"
 #define VKA_MH_T VkShaderModule
 #include "vka_modhold.h"
 typedef struct vka_shader {
@@ -667,6 +672,14 @@ typedef struct vka_shader {
     uint64_t chash;                     // its library entry's hash (vka_shlib_entry_hash), for the pipeline cache's stamp (vka_pso.c); 0 = not in the library
     vkrs_fb rs_fb;                      // PEANUTS (350): the 2D textures it fetches from or sizes by pixel (vkrs_spv_scan): the ones rs_fetch_fix brings to one scale
     uint8_t rs_fetch;                   // PEANUTS (350): it reads the support buffer's render_scale[1 + i], read only while DM_RES_SCALE is on
+    // Phase 3: Geometry-Shader emulation of PerVertexKHR + BaryCoordKHR on devices without fragment shader barycentrics (DM_VK_GS_BARY)
+    uint8_t vs_outs_ok;                 // VS/TES: 0 = not scanned, 1 = vs_outs valid, 2 = unsupported
+    vka_vs_out_sig vs_outs;             // VS/TES output interface signature
+    uint8_t bary_gs_state;              // FS: 0 = not scanned, 1 = bary_gs active, 2 = none / unsupported
+    uint8_t old_ldtram;                 // FS from older library: 0 = not checked, 1 = flattened dm_vertexattr (upgrade via layer), 2 = normal
+    vka_bary_gs_info bary_gs;           // FS: PerVertexKHR / BaryCoordKHR layout for synthetic GS
+    VkShaderModule bary_mods[5];        // FS: GS-ready modules by DMSH_VK_MOD_* variant (released on unpin)
+    struct vka_vinmod *bary_fout;       // FS: GS-ready pixel modules with float outputs retyped for integer targets
 } vka_shader;
 // An instanced variant's key (vka_draw.c's instanced runs): its base shader's key XOR this. It is no key of the shader library, and the variant depends on the uniform
 // binding it was made for, which a pipeline key does not record: the prewarm list records the base key and the binding instead (pwrec.inst)
@@ -729,7 +742,10 @@ int vka_shader_gs_passthrough(const prog_t *p, uint64_t key);   // 1: that stage
 VkShaderModule vka_shader_gs_link_module(vka_shader *gs, vka_shader *vs, vka_shader *fs, int claim);   // with the pixel inputs it does not write added (VK_NULL_HANDLE: none to add)
 #define VKA_GS_CLAIM_BINDING (DMSH_VK_STAGE_GS * DMSH_VK_STAGE_BINDINGS + DMSH_VK_STAGE_BINDINGS - 1)   // set 0: the claim words of such a shader (the stage's last binding)
 VkShaderModule vka_shader_fout_module(vka_shader *s, uint32_t umask, uint32_t smask);
-typedef struct { int variant; uint32_t vin_u, vin_s, fout_u, fout_s; int frz; uint64_t tex_u, tex_s; unsigned tess_mode; } vka_texmod_key;   // variant: DMSH_VK_MOD_*; frz: -1 or the folded GL depth; tess_mode: vka_tess.h, an evaluation module's (0 = its own)
+typedef struct { int variant; uint32_t vin_u, vin_s, fout_u, fout_s; int frz; uint64_t tex_u, tex_s; unsigned tess_mode; uint8_t bary_gs; } vka_texmod_key;   // variant: DMSH_VK_MOD_*; frz: -1 or the folded GL depth; tess_mode: vka_tess.h, an evaluation module's (0 = its own); bary_gs: Phase 3 GS barycentric FS rewrite
+int vka_shader_bary_gs_want(vka_shader *fs);
+VkShaderModule vka_shader_bary_fs_module(vka_shader *fs, int variant, uint32_t fout_u, uint32_t fout_s);
+VkShaderModule vka_shader_bary_gs_module(vka_shader *vs, vka_shader *fs);
 int vka_shader_tex_ok(vka_shader *s, const vka_texmod_key *k);   // 1 = vka_shader_tex_module has a module for the key (asked without holding one)
 VkShaderModule vka_shader_tex_module(vka_shader *s, const vka_texmod_key *k);   // that stage module (vin / fout retypes, the fold) with its textures at tex_u / tex_s retyped; VK_NULL_HANDLE = refused (logged)
 int vka_shader_tex_range(const vka_shader *s);   // the stage's binding range (set 0 bindings range * DMSH_VK_STAGE_BINDINGS + n)
@@ -748,7 +764,7 @@ extern _Thread_local int vka_pso_wait;   // after vka_gfx_pipeline / vka_cs_pipe
 int vka_prepare_compute_pipeline(vka_shader *cs, const vka_layout *lay);
 VkPipeline vka_cs_pipeline(vka_shader *cs, const vka_layout *lay);
 VkPipeline vka_cs_pipeline_frame(vka_shader *cs, const vka_layout *lay);   // a dispatch's: VK_NULL_HANDLE while the asynchronous threads make it (DM_VK_CS_ASYNC), the dispatch then skipped
-VkPipeline vka_cs_pipeline_img(vka_shader *cs, const vka_layout *lay, uint64_t umask, uint64_t smask);   // with vka_shader_img_module's module; VK_NULL_HANDLE = none (then the base one)
+VkPipeline vka_cs_pipeline_img(vka_shader *cs, const vka_layout *lay, uint64_t umask, uint64_t smask, int may_skip);   // with vka_shader_img_module's module; VK_NULL_HANDLE = none (then the base one)
 uint64_t vka_compute_cache_id(int *accepted);
 unsigned vka_compute_pass_list(uint64_t **keys, unsigned *resume, unsigned *skipped);   // remaining library keys after the verified prefix
 int vka_compute_pass_done(unsigned done, unsigned total, unsigned skipped);   // caller checkpoints first, then publishes the prefix including prior skips
@@ -756,6 +772,7 @@ void vka_compute_report_log(void);
 int vka_pso_prep_slots(int limit);
 int vka_pso_prep_heavy(uint64_t k);
 int vka_pso_prep_skip(uint64_t k);
+int vka_pso_bary_skip(uint64_t k);
 void vka_pso_prep_begin(const uint64_t *keys, int n);
 void vka_pso_prep_end(const uint64_t *keys, int n);
 int vka_pso_checkpoint(void);        // synchronously persist cache and stamp; nonzero only on success

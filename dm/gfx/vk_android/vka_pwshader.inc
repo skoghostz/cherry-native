@@ -19,11 +19,13 @@ static int pw_layer_differs(const vka_shlib *layer, const dmsh_vk_entry *e, cons
     return vka_kept_layer_wins(g_kept, 0, 1, vka_shlib_entry_hash(layer, e) == vka_shlib_entry_hash(&g_lib, main_entry));
 }
 static vka_shader *pw_layer_shader(uint64_t key) {
-    if (g_kept != VKA_KEPT_SAMPLED) return NULL;
+    if (g_kept != VKA_KEPT_SAMPLED && !g_bary_layer_upgrade) return NULL;
     const dmsh_vk_entry *mk = vka_shlib_find(&g_lib, key);
     vka_lyh *LH = mk ? vka_ly_get(&g_ly) : NULL;
     const dmsh_vk_entry *en = LH ? vka_shlib_find(LH->obj, key) : NULL;
-    vka_shader *s = en && pw_layer_differs(LH->obj, en, mk) ? layer_make(LH->obj, key) : NULL;
+    int take = en && (g_kept == VKA_KEPT_SAMPLED ? pw_layer_differs(LH->obj, en, mk)
+                                                 : (g_bary_layer_upgrade && en->stage == DMSH_VK_STAGE_FS));
+    vka_shader *s = take ? layer_make(LH->obj, key) : NULL;
     vka_ly_put(&g_ly, LH);
     return s;
 }

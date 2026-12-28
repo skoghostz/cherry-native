@@ -211,6 +211,8 @@ static int g_pc_persisted;   // under g_save_mu after startup
 static _Atomic size_t g_pc_size;     // what the driver reported for the cache when its file was last read or written (0: not known), as g_pc_persisted: save_now skips a cache that did not grow
 static vka_pck_stamp g_pck;   // the shaders the file was read with that this library has the same, and the stale estimate (the stamp's; written again with this run's)
 static uint64_t pck_hash_of(void *ctx, uint64_t key) { (void)ctx; return vka_shader_content(key); }
+static _Atomic int g_pc_ready;
+static int pc_ready(void) { return atomic_load_explicit(&g_pc_ready, memory_order_acquire); }
 static VkPipelineCache g_pc; static char g_pc_path[1024], g_pw_path[1100], g_pw_shared[1100]; static _Atomic uint64_t g_made, g_save_ns, g_saved_at; static double g_create_ms;
 static uint64_t g_ngfx, g_ncs, g_nfail, g_ncs_over, g_create_ns, g_frame_made;   // all pipelines made (frame path, background and prewarm); g_frame_made / g_create_ns: on the frame path only
 static uint64_t g_probe_hit, g_probe_miss, g_probe_miss_ns;          // GPL: the cache-only try before a link (VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT)
@@ -364,6 +366,7 @@ static void pc_open_once(void) {
     pred_conf(n == 0);
     pthread_t th;
     if (!pthread_create(&th, NULL, saver_main, NULL)) { pthread_detach(th); g_sv_up = 1; }
+    atomic_store_explicit(&g_pc_ready, 1, memory_order_release);
     pw_start();
 }
 static void pc_open(void) { static pthread_once_t once = PTHREAD_ONCE_INIT; pthread_once(&once, pc_open_once); }   // (the prewarm threads it starts call it too: they wait for it)
@@ -472,7 +475,7 @@ static void *saver_main(void *a) {
 // instead: not saved on a schedule in play (DM_VK_PCACHE_SAVE_BIG_S 0), only at suspend, at Stop and in the hold; the boot hold makes from the recipes what a lost save would have kept
 static _Atomic int g_prep;   // (the boot hold, vka_pso_prepare_hold below)
 void vka_pso_save(int force) {
-    if (!g_pc) return;
+    if (!pc_ready() || !g_pc) return;
     if (force == 1) vka_compute_report_log();
     uint64_t t = now_ns();
     if (g_pred_on && force != 1) pred_poke(t);
@@ -557,9 +560,11 @@ typedef struct {
     VkFormat cf[8]; VkPipelineRenderingCreateInfo ri; VkGraphicsPipelineCreateInfo ci; int tess, mesh;   // mesh: a task / mesh pipeline (pstate_fill)
     VkDescriptorSetLayout set0;   // the layout's set 0 (the library probe's independent-sets layout)
     vka_shader *sh[VKA_NSTAGE]; int pinned;   // pinned: pstate_fill holds sh's modules until pstate_free (vka_shader_pin)
+    uint64_t bary_gs_fs;   // Phase 3: pixel shader key when synthetic barycentric GS emulation is active in this pipeline
 } pstate;
 // A pstate from calloc: its shaders' modules are given back when no other build uses them (vka_modhold.h), then the state is freed
 static void pstate_free(pstate *P) { if (P && P->pinned) vka_shader_unpin(P->sh, VKA_NSTAGE); free(P); }
+static int bary_skip_has(uint64_t k);
 
 // A VkFormat's class for colour outputs: 1 UINT, 2 SINT, 0 the rest (float, normalized, scaled)
 static int vkf_int_class(uint32_t f) {
@@ -586,6 +591,14 @@ static int pstate_fill(pstate *P, vka_shader *const sh[VKA_NSTAGE], const vka_la
     const int mesh = sh[7] != NULL, *order = mesh ? omesh : ovtx, nord = mesh ? 3 : 5;
     int last_pre = -1;
     for (int i = 0; i < nord - 1; i++) if (sh[order[i]]) last_pre = order[i];
+    // Phase 3: Geometry-Shader emulation of PerVertexKHR + BaryCoordKHR on devices without VK_KHR_fragment_shader_barycentric (DM_VK_GS_BARY=1).
+    // Activated on pure VS+FS triangle color passes (k->ncolor > 0; skipped on depth-only/shadow passes) without a game GS or tessellation when not on the heavy/runaway skip list.
+    VkShaderModule bary_gs_mod = VK_NULL_HANDLE;
+    if (!mesh && k->ncolor > 0 && sh[0] && sh[1] && !sh[2] && !sh[3] && !sh[4] &&
+        (k->topo == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST || k->topo == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP || k->topo == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN) &&
+        !bary_skip_has(sh[1]->key) && vka_shader_bary_gs_want(sh[1])) {
+        bary_gs_mod = vka_shader_bary_gs_module(sh[0], sh[1]);
+    }
     P->gl_true = VK_TRUE; P->me = (VkSpecializationMapEntry){DMSH_VK_SPEC_GL_DEPTH, 0, sizeof(VkBool32)}; P->spec = (VkSpecializationInfo){1, &P->me, sizeof P->gl_true, &P->gl_true};
     P->afunc = k->alpha_func; P->ae = (VkSpecializationMapEntry){DMSH_VK_SPEC_ALPHA_FUNC, 0, sizeof(uint32_t)};   // the alpha test's function on an F_ALPHA_TEST pixel shader
     P->aspec = (VkSpecializationInfo){1, &P->ae, sizeof P->afunc, &P->afunc};
@@ -594,9 +607,18 @@ static int pstate_fill(pstate *P, vka_shader *const sh[VKA_NSTAGE], const vka_la
         int fs = order[i] == 1, gl = k->gl_depth && order[i] == last_pre && (s->e->flags & DMSH_VK_F_GL_DEPTH);
         uint32_t fu = 0, fsm = 0; if (fs && k->fs_variant == VKA_FS_RETYPE) fout_masks(s, k, &fu, &fsm);
         int capture = (order[i] == 0 || order[i] == 2) && vka_tf_shader(s);
-        VkShaderModule mod = capture ? vka_tf_module(s, k) : order[i] == 0 && (k->vin_u | k->vin_s) ? vka_shader_vin_module(s, k->vin_u, k->vin_s) : order[i] == 2 && k->gs_fx ? vka_shader_gs_module(s)
-                           : fs && k->fs_variant == VKA_FS_RETYPE ? (fu | fsm ? vka_shader_fout_module(s, fu, fsm) : vka_shader_module(s, DMSH_VK_MOD_BASE))
-                           : vka_shader_module(s, fs ? k->fs_variant : DMSH_VK_MOD_BASE);
+        int use_bary_gs = fs && bary_gs_mod != VK_NULL_HANDLE;
+        VkShaderModule mod = VK_NULL_HANDLE;
+        if (use_bary_gs) {
+            mod = vka_shader_bary_fs_module(s, k->fs_variant == VKA_FS_RETYPE ? DMSH_VK_MOD_BASE : k->fs_variant, fu, fsm);
+            if (!mod) { use_bary_gs = 0; bary_gs_mod = VK_NULL_HANDLE; }
+            else P->bary_gs_fs = s->key;
+        }
+        if (!mod) {
+            mod = capture ? vka_tf_module(s, k) : order[i] == 0 && (k->vin_u | k->vin_s) ? vka_shader_vin_module(s, k->vin_u, k->vin_s) : order[i] == 2 && k->gs_fx ? vka_shader_gs_module(s)
+                : fs && k->fs_variant == VKA_FS_RETYPE ? (fu | fsm ? vka_shader_fout_module(s, fu, fsm) : vka_shader_module(s, DMSH_VK_MOD_BASE))
+                : vka_shader_module(s, fs ? k->fs_variant : DMSH_VK_MOD_BASE);
+        }
         if (!mod && order[i] == 2 && k->gs_fx) mod = vka_shader_module(s, DMSH_VK_MOD_BASE);   // no module with the claim (logged): the shader as it is
         if (mod && order[i] == 2 && sh[1]) {   // the pixel shader's inputs the geometry shader does not write, added (vka_shader_gs_link_module); none: the module above
             VkShaderModule lm = vka_shader_gs_link_module(s, sh[0], sh[1], k->gs_fx && mod == vka_shader_gs_module(s));
@@ -611,7 +633,7 @@ static int pstate_fill(pstate *P, vka_shader *const sh[VKA_NSTAGE], const vka_la
         unsigned tess_mode = order[i] == 4 ? k->tess_mode : 0;   // the game's domain, spacing and winding in the evaluation module (vka_tess.h)
         if (!capture && rg >= 0 && rg < 5 && ((k->tex_u[rg] | k->tex_s[rg]) || tess_mode)) {
             vka_texmod_key tk = {fs ? (k->fs_variant == VKA_FS_RETYPE ? DMSH_VK_MOD_BASE : k->fs_variant) : DMSH_VK_MOD_BASE, order[i] == 0 ? k->vin_u : 0, order[i] == 0 ? k->vin_s : 0,
-                                 fu, fsm, frz ? gl : -1, k->tex_u[rg], k->tex_s[rg], tess_mode};
+                                 fu, fsm, frz ? gl : -1, k->tex_u[rg], k->tex_s[rg], tess_mode, (uint8_t)use_bary_gs};
             VkShaderModule t = order[i] == 2 && k->gs_fx ? VK_NULL_HANDLE : vka_shader_tex_module(s, &tk);
             if (!t && tess_mode && (tk.tex_u | tk.tex_s)) { tk.tex_u = tk.tex_s = 0; t = vka_shader_tex_module(s, &tk); }   // the modes alone
             if (t) mod = t;
@@ -621,6 +643,11 @@ static int pstate_fill(pstate *P, vka_shader *const sh[VKA_NSTAGE], const vka_la
         // A pixel module that reports its pool reads was given early depth tests where they give the late ones' result; alpha to coverage, or its alpha test on, takes the
         // twin without them (vka_shader.c "Texture pool reads")
         if (fs) mod = vka_shader_pfb_pick(mod, k->a2c, k->alpha_func);
+        // Insert synthetic barycentric GS right before the fragment stage so pre-rasterization stages stay contiguous.
+        if (use_bary_gs) {
+            uint32_t gn = P->ns++;
+            P->ss[gn] = (VkPipelineShaderStageCreateInfo){VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_GEOMETRY_BIT, .module = bary_gs_mod, .pName = "main"};
+        }
         uint32_t n = P->ns++;
         P->ss[n] = (VkPipelineShaderStageCreateInfo){VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = (VkShaderStageFlagBits)stage_bit(s->e->stage), .module = mod, .pName = "main",
                                                     .pSpecializationInfo = frz ? NULL : gl ? &P->spec : fs && P->afunc && (s->e->flags & DMSH_VK_F_ALPHA_TEST) ? &P->aspec : NULL};
@@ -669,6 +696,7 @@ static int pstate_fill(pstate *P, vka_shader *const sh[VKA_NSTAGE], const vka_la
         if (!mesh || (base[i] != VK_DYNAMIC_STATE_PRIMITIVE_TOPOLOGY && base[i] != VK_DYNAMIC_STATE_PRIMITIVE_RESTART_ENABLE)) P->dyn[nd++] = base[i];
     if (!k->vin_static && !mesh) P->dyn[nd++] = VK_DYNAMIC_STATE_VERTEX_INPUT_EXT;
     if (V.depth_bounds) P->dyn[nd++] = VK_DYNAMIC_STATE_DEPTH_BOUNDS;   // NVN's SetDepthBounds, set at the draw (vka_draw.c); the pipeline's own (0, 1) otherwise
+    if (V.vrs) P->dyn[nd++] = VK_DYNAMIC_STATE_FRAGMENT_SHADING_RATE_KHR;   // DM_VK_VRS: each pass sets it (vka_draw.c vrs_pass)
     P->dy = (VkPipelineDynamicStateCreateInfo){VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, .dynamicStateCount = nd, .pDynamicStates = P->dyn};
     for (int i = 0; i < k->ncolor; i++) P->cf[i] = (VkFormat)k->cfmt[i];
     P->ri = (VkPipelineRenderingCreateInfo){VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, .colorAttachmentCount = k->ncolor, .pColorAttachmentFormats = P->cf,
@@ -734,8 +762,11 @@ static void heavy_load(void) {
 // takes it off the list (build_end)
 void vka_pso_clean_exit(void);
 static int g_spec_exiting;   // under g_unf_mu
-static unsigned g_busy_owners[VKPB_MAX];
-static vkpb_set g_busy, g_unf; static char g_busy_path[1100], g_unf_path[1100]; static pthread_mutex_t g_unf_mu = PTHREAD_MUTEX_INITIALIZER; static _Atomic int g_unf_n;
+static unsigned g_busy_owners[VKPB_MAX], g_bary_busy_owners[VKPB_MAX];
+static vkpb_set g_busy, g_unf, g_bary_busy, g_bary_skip;
+static char g_busy_path[1100], g_unf_path[1100], g_bary_busy_path[1100], g_bary_skip_path[1100];
+static pthread_mutex_t g_unf_mu = PTHREAD_MUTEX_INITIALIZER;
+static _Atomic int g_unf_n, g_bary_skip_n;
 static _Atomic uint32_t g_pw_unf;   // prewarm keys left out for it this run
 static void unf_write(const char *path, const vkpb_set *s) {   // caller holds g_unf_mu; a temporary file renamed over it, so a crash mid-write leaves the old one
     if (!path[0]) return;
@@ -751,10 +782,40 @@ static int unf_read(const char *path, vkpb_set *s) {
     return vkpb_parse(s, b, n);
 }
 static int unf_has(uint64_t k) { if (!k || !atomic_load(&g_unf_n)) return 0; pthread_mutex_lock(&g_unf_mu); int r = vkpb_has(&g_unf, k); pthread_mutex_unlock(&g_unf_mu); return r; }
+// Phase 3 GS barycentric skip list: pixel shaders whose Turnip IR3 compile ran away (OOM/crash in .bary_busy) or took >= DM_VK_GS_BARY_HEAVY_MS.
+// RE4 pixel shader 312a6492e9d1ddcc takes 30s even flattened and blows +4.2 GiB of Turnip IR3 compiler RAM when expanded 3x by PerVertexKHR.
+static int bary_skip_has(uint64_t k) {
+    if (!k) return 0;
+    if (k == 0x312a6492e9d1ddccull) return 1;
+    if (!atomic_load(&g_bary_skip_n)) return 0;
+    pthread_mutex_lock(&g_unf_mu); int r = vkpb_has(&g_bary_skip, k); pthread_mutex_unlock(&g_unf_mu); return r;
+}
+int vka_pso_bary_skip(uint64_t k) { return bary_skip_has(k); }
+static void bary_skip_add(uint64_t k, const char *why) {
+    if (!k) return;
+    pthread_mutex_lock(&g_unf_mu);
+    int added = vkpb_add(&g_bary_skip, k);
+    if (added) { atomic_store(&g_bary_skip_n, g_bary_skip.n); unf_write(g_bary_skip_path, &g_bary_skip); }
+    pthread_mutex_unlock(&g_unf_mu);
+    if (added) VLOG("pixel shader %016llx: Phase 3 GS barycentric disabled (%s; %s) -> using bary_flatten", (unsigned long long)k, why, g_bary_skip_path[0] ? g_bary_skip_path : "this run");
+}
+static void bary_busy_begin(uint64_t k) {
+    if (!k || !g_bary_busy_path[0]) return;
+    pthread_mutex_lock(&g_unf_mu);
+    if (!g_spec_exiting && vkpg_busy_begin(&g_bary_busy, g_bary_busy_owners, k)) unf_write(g_bary_busy_path, &g_bary_busy);
+    pthread_mutex_unlock(&g_unf_mu);
+}
+static void bary_busy_end(uint64_t k) {
+    if (!k || !g_bary_busy_path[0]) return;
+    pthread_mutex_lock(&g_unf_mu);
+    if (vkpg_busy_end(&g_bary_busy, g_bary_busy_owners, k)) { if (g_bary_busy.n) unf_write(g_bary_busy_path, &g_bary_busy); else unlink(g_bary_busy_path); }
+    pthread_mutex_unlock(&g_unf_mu);
+}
 static void unf_load(void) {   // once, at the pipeline cache's opening (pc_open_once), before the prewarm threads start
     if (!g_pc_path[0]) return;
     pthread_mutex_lock(&g_unf_mu);
     snprintf(g_busy_path, sizeof g_busy_path, "%s.busy", g_pc_path); snprintf(g_unf_path, sizeof g_unf_path, "%s.unfinished", g_pc_path);
+    snprintf(g_bary_busy_path, sizeof g_bary_busy_path, "%s.bary_busy", g_pc_path); snprintf(g_bary_skip_path, sizeof g_bary_skip_path, "%s.bary_skip", g_pc_path);
     atexit(vka_pso_clean_exit);
     unf_read(g_unf_path, &g_unf);
     vkpb_set busy; memset(&busy, 0, sizeof busy); unf_read(g_busy_path, &busy);
@@ -766,6 +827,15 @@ static void unf_load(void) {   // once, at the pipeline cache's opening (pc_open
     if (busy.n) unlink(g_busy_path);
     atomic_store(&g_unf_n, g_unf.n);
     if (g_unf.n && !added) VLOGQ(pso, "speculative compiles left out: %d shaders whose compile did not finish in an earlier run on this driver (%s)", g_unf.n, g_unf_path);
+    unf_read(g_bary_skip_path, &g_bary_skip);
+    vkpb_set bbusy; memset(&bbusy, 0, sizeof bbusy); unf_read(g_bary_busy_path, &bbusy);
+    int badded = vkpb_carry(&g_bary_skip, &bbusy);
+    for (int i = 0; i < bbusy.n; i++)
+        VRED("Phase 3 GS barycentric compile of pixel shader %016llx was still running when the process ended: falling back to bary_flatten (%s)", (unsigned long long)bbusy.k[i], g_bary_skip_path);
+    if (badded) unf_write(g_bary_skip_path, &g_bary_skip);
+    if (bbusy.n) unlink(g_bary_busy_path);
+    atomic_store(&g_bary_skip_n, g_bary_skip.n);
+    if (g_bary_skip.n && !badded) VLOGQ(pso, "Phase 3 GS barycentric skipped: %d heavy/unfinished pixel shaders on this driver (%s)", g_bary_skip.n, g_bary_skip_path);
     pthread_mutex_unlock(&g_unf_mu);
 }
 static void spec_begin(uint64_t k) {   // a speculative build of shader k starts
@@ -843,6 +913,9 @@ static void build_end(int i) {
         heavy_add(k, 1);
         VLOGQ(pso, "long compile: %s of shader %016llx took %.1f s: remembered (%s), compiles hold for such shaders", what, (unsigned long long)k, age / 1e9, g_heavy_path[0] ? g_heavy_path : "this run only");
     }
+    int bms = VKA_ENV("DM_VK_GS_BARY_HEAVY_MS", 10000);
+    if (fs && bms > 0 && age >= (uint64_t)bms * 1000000ull && !bary_skip_has(fs))
+        bary_skip_add(fs, "compile >= DM_VK_GS_BARY_HEAVY_MS");
 }
 // The same list in the log, with each thread's name (the memory maps thread's histogram, vka_mem.c maps_hist_log, DM_VK_MAPS_HIST): which compiles run while the maps
 // outside the guest block climb
@@ -869,9 +942,11 @@ static VkPipeline full_pipeline(pstate *P, vka_shader *const sh[VKA_NSTAGE], con
     uint64_t t0 = now_ns();
     VkPipeline p = VK_NULL_HANDLE;
     const vka_shader *pre0 = P->mesh ? sh[7] : sh[0];
+    if (P->bary_gs_fs) bary_busy_begin(P->bary_gs_fs);
     int bslot = build_begin("whole graphics pipeline", pre0 ? pre0->key : 0, sh[1] ? sh[1]->key : 0);
     VkResult r = pc_graphics(g_pc, &P->ci, &p);
     build_end(bslot);
+    if (P->bary_gs_fs) bary_busy_end(P->bary_gs_fs);
     P->ci.pNext = fbi.pNext;
     uint64_t dns = now_ns() - t0; double ms_ = dns / 1e6;
     pthread_mutex_lock(&g_mu);
@@ -1042,7 +1117,10 @@ static int dyn_part(VkDynamicState d) {
 }
 static void dyn_of(const pstate *P, int part, VkDynamicState *out, VkPipelineDynamicStateCreateInfo *dy) {
     uint32_t n = 0;
-    for (uint32_t i = 0; i < P->dy.dynamicStateCount; i++) { int d = dyn_part(P->dyn[i]); if (d == part || (part == L_PREFS && (d == L_PRE || d == L_FS))) out[n++] = P->dyn[i]; }
+    for (uint32_t i = 0; i < P->dy.dynamicStateCount; i++) {
+        int d = dyn_part(P->dyn[i]), both = P->dyn[i] == VK_DYNAMIC_STATE_FRAGMENT_SHADING_RATE_KHR;   // (the shading rate is state of both the pre-rasterization and the fragment shader parts)
+        if (d == part || (both && part == L_PRE) || (part == L_PREFS && (d == L_PRE || d == L_FS))) out[n++] = P->dyn[i];
+    }
     *dy = (VkPipelineDynamicStateCreateInfo){VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, .dynamicStateCount = n, .pDynamicStates = out};
 }
 // One try of the probe: the library made (and destroyed), its result
@@ -1165,12 +1243,14 @@ static int par_fs_want(const gpl_parts *G) {
 // The two shader parts of P into part[*nparts..] (one with A_COMBINED), each made once, with the refusal's probe and the give-up. 0 = a part failed
 static int gpl_shader_parts(pstate *P, gpl_parts *G, VkPipeline *part, uint32_t *nparts) {
     VkPipelineShaderStageCreateInfo *pre = G->pre, *fs = G->fs; uint32_t npre = G->npre; VkRenderPass rp = G->rp; uint64_t vs_key = G->vs_key, fs_key = G->fs_key;
+    int ok = 1;
+    if (P->bary_gs_fs) bary_busy_begin(P->bary_gs_fs);
     if (g_pre_adapt & A_COMBINED) {
         VkPipelineShaderStageCreateInfo both[5]; uint32_t nb = 0; for (uint32_t i = 0; i < npre; i++) both[nb++] = pre[i]; if (fs) both[nb++] = *fs;
         VkGraphicsPipelineCreateInfo ci = {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, .pNext = &G->ri0, .stageCount = nb, .pStages = both, .pTessellationState = P->tess ? &P->ts : NULL,
                                            .pViewportState = &P->vp, .pRasterizationState = &P->rs, .pMultisampleState = &P->ms, .pDepthStencilState = &P->ds, .pDynamicState = &G->dy[L_PREFS], .layout = P->ci.layout,
                                            .renderPass = rp};
-        if (!(part[(*nparts)++] = lib_make(L_PREFS, &G->key, sizeof G->key, &ci, VK_GRAPHICS_PIPELINE_LIBRARY_PRE_RASTERIZATION_SHADERS_BIT_EXT | VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_SHADER_BIT_EXT, NULL, vs_key, fs_key))) return 0;
+        if (!(part[(*nparts)++] = lib_make(L_PREFS, &G->key, sizeof G->key, &ci, VK_GRAPHICS_PIPELINE_LIBRARY_PRE_RASTERIZATION_SHADERS_BIT_EXT | VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_SHADER_BIT_EXT, NULL, vs_key, fs_key))) ok = 0;
     } else {
         VkGraphicsPipelineCreateInfo ci = {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, .pNext = &G->ri0, .stageCount = npre, .pStages = pre, .pTessellationState = P->tess ? &P->ts : NULL,
                                            .pViewportState = &P->vp, .pRasterizationState = &P->rs, .pDynamicState = &G->dy[L_PRE], .layout = P->ci.layout, .renderPass = rp};
@@ -1194,12 +1274,14 @@ static int gpl_shader_parts(pstate *P, gpl_parts *G, VkPipeline *part, uint32_t 
                 if (!g_pre_adapt && giveup > 0 && nref >= giveup && !atomic_exchange(&g_gpl_off, 1))
                     VLOGQ(pso, "graphics pipeline libraries: off for this run: %d pre-rasterization libraries refused and none made (the probe found nothing to adopt); a pipeline the cache lacks is made whole (DM_VK_GPL_GIVEUP=0 keeps trying)", nref);
             }
-            return 0;
+            ok = 0;
+        } else {
+            if (par) { pthread_join(pth, NULL); atomic_fetch_add(&g_par_fs, 1); }
+            if (!(part[(*nparts)++] = par ? pj.p : lib_make(L_FS, &G->key.fs, sizeof G->key.fs, &cf, VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_SHADER_BIT_EXT, NULL, 0, fs_key))) ok = 0;
         }
-        if (par) { pthread_join(pth, NULL); atomic_fetch_add(&g_par_fs, 1); }
-        if (!(part[(*nparts)++] = par ? pj.p : lib_make(L_FS, &G->key.fs, sizeof G->key.fs, &cf, VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_SHADER_BIT_EXT, NULL, 0, fs_key))) return 0;
     }
-    return 1;
+    if (P->bary_gs_fs) bary_busy_end(P->bary_gs_fs);
+    return ok;
 }
 // The parts of P, each made once; then the link. VK_NULL_HANDLE = a part failed (the caller makes the whole pipeline). *ready (NULL: not asked): both shader parts were
 // made already when the link started (gpl_ready)
@@ -1392,6 +1474,17 @@ static uint64_t gate_hold(int tok, uint64_t key) {
 // Queued jobs keep the shaders, layout and state. The optimizer's pstate_fill pins the shaders and gets their current modules when the job runs.
 typedef struct opt_job { struct opt_job *next; gval *g; vka_shader *sh[VKA_NSTAGE]; vka_layout lay; vka_gkey k; } opt_job;
 static opt_job *g_opt_head, **g_opt_tail = &g_opt_head; static pthread_mutex_t g_opt_mu = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t g_opt_cv = PTHREAD_COND_INITIALIZER;
+static void pso_maybe_purge(void) {
+    static _Atomic uint32_t compiles;
+    static _Atomic uint64_t last_ns;
+    int saver = VKA_ENV("DM_VK_RAM_SAVER", 0) > 0;
+    uint32_t step = saver ? 4u : 12u;
+    uint64_t period = saver ? 3000000000ull : 6000000000ull;
+    if ((atomic_fetch_add_explicit(&compiles, 1, memory_order_relaxed) + 1) % step) return;
+    uint64_t now = now_ns(), prev = atomic_load_explicit(&last_ns, memory_order_relaxed);
+    if (prev && now - prev < period) return;
+    if (atomic_compare_exchange_strong(&last_ns, &prev, now)) mallopt(M_PURGE, 0);
+}
 static uint64_t g_opt_waiting;
 static void *opt_main(void *a) {
     (void)a; pthread_setname_np(pthread_self(), "vk-psopt"); vka_fp_host("vk-psopt");
@@ -1420,10 +1513,12 @@ static void *opt_main(void *a) {
         g_opt_waiting--;
         pthread_mutex_unlock(&g_mu);
         pstate_free(P); free(j);
+        if (!left) pso_maybe_purge();
     }
     return NULL;
 }
 static void opt_queue(gval *g, vka_shader *const sh[VKA_NSTAGE], const vka_layout *lay, const vka_gkey *k) {
+    if (!VKA_ENV("DM_VK_PSO_OPT", 1)) return;
     static int ok;
     opt_job *j = malloc(sizeof *j); if (!j) return;
     j->next = NULL; j->g = g; memcpy(j->sh, sh, sizeof j->sh); j->lay = *lay; j->k = *k;
@@ -2666,6 +2761,7 @@ static void *as_main(void *a) {
         pthread_mutex_unlock(&g_as_mu);
         atomic_fetch_add(&g_as_ns, t1 - t0); atomic_fetch_add(&g_as_made, 1); atomic_fetch_sub(&g_as_depth, 1);
         free(j);
+        pso_maybe_purge();
     }
     return NULL;
 }
@@ -3387,5 +3483,5 @@ static int hc_finish(unsigned made) {
 }
 #include "vka_prediction.inc"
 VkPipeline vka_cs_pipeline_frame(vka_shader *cs, const vka_layout *lay) { int made; return cs_obtain(cs, lay, 0, &made, 0, 0, 1); }
-VkPipeline vka_cs_pipeline_img(vka_shader *cs, const vka_layout *lay, uint64_t umask, uint64_t smask) { int made; return cs_obtain(cs, lay, 0, &made, umask, smask, 1); }
+VkPipeline vka_cs_pipeline_img(vka_shader *cs, const vka_layout *lay, uint64_t umask, uint64_t smask, int may_skip) { int made; return cs_obtain(cs, lay, 0, &made, umask, smask, may_skip); }
 #endif

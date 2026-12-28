@@ -202,7 +202,8 @@ static int on_fault(void *addr, int is_write, void *uc) {
 static void release_pages(range_t *r, uintptr_t p, uintptr_t q, _Atomic uint64_t *count) {
     uintptr_t run = 0; int open = 0;
     for (uintptr_t i = p; i <= q + 1; i++) {
-        uint8_t st = PG_PROT; int took = i <= q && atomic_compare_exchange_strong(&r->state[i], &st, PG_BUSY);
+        uint8_t st = i <= q ? atomic_load(&r->state[i]) : PG_NONE;
+        int took = st == PG_PROT && atomic_compare_exchange_strong(&r->state[i], &st, PG_BUSY);
         if (took) { if (!open) { run = i; open = 1; } continue; }
         if (open) {
             if (mp(r->base + (run << g_shift), (i - run) << g_shift, PROT_READ | PROT_WRITE)) {
@@ -220,17 +221,42 @@ static void release_pages(range_t *r, uintptr_t p, uintptr_t q, _Atomic uint64_t
         if (i <= q && st == PG_BUSY) release_page(r, i, count);   // another thread is changing it: wait, then unprotect it if it ended up protected
     }
 }
+// 78c2e008: 8-entry thread-local interval cache for prep_write() sharing g_range_epoch with find_span()
+typedef struct { range_t *r; uintptr_t base, end, win_lo, win_hi; uint64_t epoch; } prep_cache_t;
+enum { PREP_CACHE = 8, PREP_CACHE_MASK = PREP_CACHE - 1 };
 static void prep_write(void *addr, size_t len) {
-    uintptr_t a = (uintptr_t)addr, e = a + len; int n = atomic_load(&g_nr);
+    static _Thread_local prep_cache_t pc[PREP_CACHE]; static _Thread_local unsigned next;
     if (!len) return;
+    uintptr_t a = (uintptr_t)addr, e = a + len;
+    uint64_t ep = atomic_load_explicit(&g_range_epoch, memory_order_acquire);
+    int cache = e > a && !(ep & 1);
+    for (unsigned k = 0; cache && k < PREP_CACHE; k++) {
+        const prep_cache_t *c = &pc[(next - 1 - k) & PREP_CACHE_MASK];
+        if (c->epoch != ep || a < c->win_lo || e > c->win_hi) continue;
+        if (!c->r || e <= c->base || a >= c->end) { if (atomic_load_explicit(&g_range_epoch, memory_order_acquire) == ep) return; break; }
+        uintptr_t lo = a > c->base ? a : c->base, hi = e < c->end ? e : c->end;
+        uintptr_t p = (lo - c->base) >> g_shift, q = (hi - 1 - c->base) >> g_shift;
+        if (g_bmask) block_bounds(c->r, &p, &q);
+        release_pages(c->r, p, q, &g_preps);
+        if (atomic_load_explicit(&g_range_epoch, memory_order_acquire) == ep) return;
+        break;
+    }
+    int n = atomic_load(&g_nr), hits = 0;
+    range_t *hit = NULL; uintptr_t hb = 0, hl = 0, win_lo = 0, win_hi = UINTPTR_MAX;
     for (int i = 0; i < n; i++) {
         range_t *r = rg(i);
-        if (!live_at(i) || e <= r->base || a >= r->end) continue;
-        uintptr_t lo = a > r->base ? a : r->base, hi = e < r->end ? e : r->end;
-        uintptr_t p = (lo - r->base) >> g_shift, q = (hi - 1 - r->base) >> g_shift;
+        if (!live_at(i)) continue;
+        uintptr_t b = r->base, l = r->end;
+        if (l <= a) { if (l > win_lo) win_lo = l; continue; }
+        if (b >= e) { if (b < win_hi) win_hi = b; continue; }
+        uintptr_t lo = a > b ? a : b, hi = e < l ? e : l;
+        uintptr_t p = (lo - b) >> g_shift, q = (hi - 1 - b) >> g_shift;
         if (g_bmask) block_bounds(r, &p, &q);
         release_pages(r, p, q, &g_preps);
+        hit = r; hb = b; hl = l; hits++;
     }
+    if (cache && hits <= 1 && atomic_load_explicit(&g_range_epoch, memory_order_acquire) == ep)
+        pc[next++ & PREP_CACHE_MASK] = (prep_cache_t){ hit, hb, hl, win_lo, win_hi, ep };
 }
 
 // For the crash report (a write fault no hook claimed): every range, live or retired, that covers the address, with the page's state, generation and whether it was ever
@@ -405,6 +431,25 @@ size_t nvn_dirty_block_at_least(size_t bytes) {
 size_t nvn_dirty_block_bytes(void) { uintptr_t m = atomic_load(&g_bmask); return m ? (size_t)m + 1 : 0; }
 void nvn_dirty_hold(const void *addr, size_t len) { pthread_mutex_lock(&g_slot_mu); if (g_pg) prep_write((void *)addr, len); }
 void nvn_dirty_unhold(void) { pthread_mutex_unlock(&g_slot_mu); }
+void nvn_dirty_mark_written(const void *addr, size_t len) {
+    if (!len) return;
+    pthread_mutex_lock(&g_slot_mu);
+    if (g_pg) {
+        prep_write((void *)addr, len);
+        uintptr_t a = (uintptr_t)addr, e = a + len; int n = atomic_load(&g_nr), stamped = 0;
+        uint64_t g = 0;
+        for (int i = 0; i < n; i++) {
+            range_t *r = rg(i);
+            if (!live_at(i) || e <= r->base || a >= r->end) continue;
+            if (!stamped) { g = atomic_fetch_add(&g_now, 1) + 1; stamped = 1; }
+            uintptr_t lo = a > r->base ? a : r->base, hi = e < r->end ? e : r->end;
+            uintptr_t p = (lo - r->base) >> g_shift, q = (hi - 1 - r->base) >> g_shift;
+            for (uintptr_t k = p; k <= q; k++) atomic_store(&r->gen[k], g);
+        }
+        if (stamped) atomic_fetch_add(&g_now, 1);
+    }
+    pthread_mutex_unlock(&g_slot_mu);
+}
 #if defined(__ANDROID__)
 // Detached segments normally have no live tracked range. Pin that fact for the one give-back
 // worker, allowing unrelated textures to track writes while it copies. For a shared fringe

@@ -219,6 +219,7 @@
     X(DM_VK_GW_HOSTWRITE_LOG,    64, live, tex, "", 1, "=<n> (default 64): with DM_VK_GW_HOSTWRITE, the most lines") \
     X(DM_VK_GW_SORT_KEEP,        1, live, tex, "", 0, "0: the live images are sorted by storage address again at every submission start with a done GPU write into...") \
     X(DM_VK_HALF_BCAST,          V.driver_id == VK_DRIVER_ID_MESA_TURNIP, restart, shader, "", 0, "0 / 1 / =<stage mask>: half-subgroup shuffles as two broadcasts and a select in task and mesh shaders (1)...") \
+    X(DM_VK_HALF_SHADOW,         1, live, tex, "", 0, "0: keep large depth/shadow maps at full resolution under RAM saver Strong (1: halve >=8192 depth targets)") \
     X(DM_VK_HANG_EXIT,           1, live, sync, "", 0, "0: after a GPU hang the game runs on without the GPU instead of the host exiting") \
     X(DM_VK_HANG_S,              6.0, live, sync, "", 0, "=<s>: the seconds a fence may stay unreached before a GPU hang is declared") \
     X(DM_VK_HOLD_COMPUTE_DEVICE, 1, restart, pso, "", 0, "0: build the boot hold's library compute pipelines on the game device. By default Turnip with mapped cache entries uses a temporary device.") \
@@ -367,6 +368,9 @@
     X(DM_VK_GMEM_PLACE_ALL,     1, restart, mem, "", 0, "0: pools stay placed lazily when shaders read raw global memory (1: every pool is placed once one does, so pointers the game keeps reach them)") \
     X(DM_VK_SPARSE_GW,          1, restart, tex, "", 0, "0: the GPU's landed writes into memory behind sparse pools do not mark their textures for re-upload") \
     X(DM_VK_BARY_FLATTEN,       1, restart, shader, "", 0, "0: pixel shaders that read per-vertex inputs run as built on a device without fragment shader barycentrics") \
+    X(DM_VK_GS_BARY,            1, restart, shader, "", 0, "1: emulate PerVertexKHR and BaryCoordKHR via a synthetic geometry shader on devices without fragment shader barycentrics") \
+    X(DM_VK_GS_BARY_HEAVY_MS,   10000, live, pso, "", 0, "=<ms>: pixel shaders whose compile took at least this long on this driver skip Phase 3 GS barycentric expansion (0: off)") \
+    X(DM_VK_GS_BARY_MAX_KB,     512, live, shader, "", 0, "=<KiB>: skip Phase 3 GS barycentric expansion for pixel shaders whose SPIR-V exceeds this size (0: no limit)") \
     X(DM_VK_DEPTH_EQ_RELAX,      1, live, draw, "", 0, "0: depth EQUAL tests as the game asks (1: drawn as LEQUAL / GEQUAL in the direction of the last depth write into that depth image, reversed Z when none seen; 2: always LEQUAL; 3: always GEQUAL)") \
     X(DM_VK_VWIN_TYPE,           0, restart, mem, "", 0, "1: NVN physical pools in the memory type sparse buffers take (virtual pool windows bind them: buffers across two physical pools reach the GPU, its writes kept); 0: guest memory type") \
     X(DM_VK_PLACE_PART_MB,       VKS_AT_USE, restart, mem, "", 0, "=<MB>: memory pools of at least this size are placed by parts of DM_VK_PLACE_GRANULE_MB instead of whole...") \
@@ -425,6 +429,7 @@
     X(DM_VK_PSO_FAIR_MS,         2000, restart, pso, "", 0, "=<ms>: with DM_VK_PSO_ORDER on: how long the oldest pipeline the asynchronous threads have queued waits...") \
     X(DM_VK_PSO_LIBS_AHEAD,      0, restart, pso, "", 0, "0: a program's shader libraries are made at its first draw; 1 when the game creates a program...") \
     X(DM_VK_PSO_LIBS_AHEAD_MB,   512, restart, pso, "", 0, "=<MiB>: with DM_VK_PSO_LIBS_AHEAD: no more shader libraries are made ahead while the driver's pipeline cache...") \
+    X(DM_VK_PSO_OPT,             1, live, pso, "", 0, "0: disable the background vk-psoopt full-pipeline optimizer thread to save compiler and pipeline RAM (linked pipelines stay)") \
     X(DM_VK_PSO_ORDER,           1, restart, pso, "", 0, "0: the asynchronous threads (DM_VK_PSO_ASYNC) take queued pipelines in arrival order; 1 the one of least...") \
     X(DM_VK_PSO_PREP_GUARD,      1, restart, pso, "", 0, "Record interrupted library compute compiles and omit them during the boot hold.") \
     X(DM_VK_PSO_PREP_MIN_AVAIL_MB, 2560, restart, pso, "", 0, "Stop boot pipeline preparation below this many MiB of available memory. Zero disables the floor.") \

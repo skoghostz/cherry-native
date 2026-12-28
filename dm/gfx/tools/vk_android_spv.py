@@ -30,7 +30,7 @@ CAPS = {1: 'Shader', 2: 'Geometry', 3: 'Tessellation', 25: 'ImageGatherExtended'
         68: 'GroupNonUniformQuad', 4423: 'SubgroupBallotKHR', 4431: 'SubgroupVoteKHR', 5251: 'GeometryShaderPassthroughNV', 5254: 'ShaderViewportIndexLayerEXT',
         5255: 'ShaderViewportMaskNV', 5347: 'PhysicalStorageBufferAddresses', 5363: 'FragmentShaderSampleInterlockEXT', 5372: 'FragmentShaderShadingRateInterlockEXT',
         5378: 'FragmentShaderPixelInterlockEXT', 5379: 'DemoteToHelperInvocation', 6022: 'CooperativeMatrixKHR', 6033: 'AtomicFloat32AddEXT',
-        5016: 'Int64ImageEXT', 5013: 'ImageGatherBiasLodAMD', 5568: 'IntegerFunctions2INTEL', 5283: 'MeshShadingEXT'}
+        5016: 'Int64ImageEXT', 5013: 'ImageGatherBiasLodAMD', 5568: 'IntegerFunctions2INTEL', 5283: 'MeshShadingEXT', 5284: 'FragmentBarycentricKHR'}
 
 
 def string_at(words, i):
@@ -512,72 +512,165 @@ PER_VERTEX_BASE = 64   # Ryujinx Declarations.cs PerVertexLocationBase: input k 
 
 
 def per_vertex_inputs(m):
-    """350: a pixel shader's reads of an attribute as each vertex of the triangle holds it (LDTRAM, InstEmitAmpereMem.cs ALdTram), with the barycentric weights (BaryCoordKHR) it
-    combines them by. The translator gives each (attribute L, vertex v) a flat vec4 input of its own at Location 64 + 3 L + v, which only the Mac's rewrite turns into Metal's
-    vertex_value (dmsh_rewrite.per_vertex); on Vulkan they stayed there, past every driver's output locations (Qualcomm's: 32), and pipeline creation failed (Resident Evil 4,
-    -13: six pipelines of its first scene; 7,225 of its 18,248 pixel shaders read a vertex's attribute). Vulkan's exact form, PerVertexKHR, needs
-    VK_KHR_fragment_shader_barycentric, which Qualcomm's driver does not have (SM8750, its 2026 driver: vka_dev.c logs it); the library is one for every device. So each attribute
-    becomes the ordinary interpolated input at Location L, which the vertex shader's output L feeds, every vertex's read giving it, and the weights the constant (1/3, 1/3, 1/3):
-    the weighted sum the shader forms, sum of w_v * a_v, is then exactly the interpolated attribute. A use that is not linear in the vertices' values (their minimum, a
-    provoking-vertex choice) gets the interpolated value instead: a workaround for the driver limit, open where a game needs the exact values. An attribute L that the shader
-    also reads interpolated reads that same input. -> the attributes rewritten"""
+    """350 + Phase 3: convert Ryujinx's LDTRAM per-vertex inputs (dm_pv<attribute>_<vertex> at Location 64 + 3*L + v) into standard Vulkan PerVertexKHR [3]T arrays at Location L
+    and preserve BaryCoordKHR / BaryCoordNoPerspKHR. On devices with VK_KHR_fragment_shader_barycentric this runs natively; on devices without it (Adreno 725 Turnip), the
+    runtime either emulates PerVertexKHR + BaryCoordKHR with a synthetic geometry shader (vka_spv_bary_to_gs / DM_VK_GS_BARY=1) or falls back to vka_spv_bary_flatten.
+    If the shader also reads Location L as an ordinary interpolated input, that input becomes a Private variable initialized from pv[0..2] * bary (or pv[0] if Flat/integer)
+    so Location L has a single valid PerVertexKHR Input declaration. -> the attributes rewritten"""
     OP_NAME_, OP_DECORATE_, OP_ACCESS_CHAIN_, OP_IN_BOUNDS_, OP_TYPE_POINTER_, OP_TYPE_FLOAT_ = 5, 71, 65, 66, 32, 22
-    DEC_LOCATION_, DEC_FLAT, DEC_BUILTIN_, BUILTIN_BARY, BUILTIN_BARY_NOPERSP, SC_INPUT_, SC_PRIVATE_ = 30, 14, 11, 5286, 5287, 1, 6
+    OP_VTS = 142   # OpVectorTimesScalar
+    DEC_LOCATION_, DEC_FLAT, DEC_NOPERSP, DEC_CENTROID, DEC_SAMPLE = 30, 14, 13, 16, 17
+    DEC_BUILTIN_, DEC_PER_VERTEX = 11, 5285
+    CAP_BARY, BUILTIN_BARY, BUILTIN_BARY_NOPERSP = 5284, 5286, 5287
+    SC_INPUT_, SC_PRIVATE_ = 1, 6
     if m.model != 'ps': return []
     ins = m.io(SC_INPUT_)
     groups = {}
     for loc, (v, t) in ins.items():
-        if loc >= PER_VERTEX_BASE and m.names.get(v, '').startswith('dm_pv'): groups.setdefault((loc - PER_VERTEX_BASE) // 3, {})[(loc - PER_VERTEX_BASE) % 3] = (v, t)
+        if loc >= PER_VERTEX_BASE and m.names.get(v, '').startswith('dm_pv'):
+            groups.setdefault((loc - PER_VERTEX_BASE) // 3, {})[(loc - PER_VERTEX_BASE) % 3] = (v, t)
     groups = {a: g for a, g in groups.items() if a < PER_VERTEX_BASE}
-    old = {}   # old per-vertex variable -> the input it reads now
+    bary_vars = {vid: m.decos.get(vid, {}).get(DEC_BUILTIN_, [0])[0] for vid in m.interface()
+                 if m.vars.get(vid, (0, 0))[1] == SC_INPUT_ and m.decos.get(vid, {}).get(DEC_BUILTIN_) in ([BUILTIN_BARY], [BUILTIN_BARY_NOPERSP])}
+    if not groups and not bary_vars: return []
+
+    # Ensure FragmentBarycentricKHR capability and SPV_KHR_fragment_shader_barycentric extension are present.
+    if CAP_BARY not in m.caps:
+        ci = next((k for k, y in enumerate(m.ins) if y[0] & 0xffff != OP_CAPABILITY), 0)
+        m.ins.insert(ci, [2 << 16 | OP_CAPABILITY, CAP_BARY])
+        m.caps.append(CAP_BARY)
+    ext_name = 'SPV_KHR_fragment_shader_barycentric'
+    if ext_name not in m.exts:
+        ei = next((k for k, y in enumerate(m.ins) if y[0] & 0xffff not in (OP_CAPABILITY, OP_EXTENSION)), 0)
+        ext_w = lit_string(ext_name)
+        m.ins.insert(ei, [(1 + len(ext_w)) << 16 | OP_EXTENSION, *ext_w])
+        m.exts.append(ext_name)
+
+    u32 = m.find_type(OP_TYPE_INT, 32, 0) or m.add_type(OP_TYPE_INT, 32, 0)
+    c_idx = [m.add_const(u32, v) for v in range(3)]
+    c_three = m.add_const(u32, 3)
+
+    # Check if any overlapping interpolated float input needs BaryCoordKHR / BaryCoordNoPerspKHR.
+    bary_by_bi = {}
+    for vid, bi in bary_vars.items(): bary_by_bi.setdefault(bi, vid)
     new_vars = []
-    for a, g in sorted(groups.items()):
-        if a in ins: nv = ins[a][0]   # the shader reads the attribute interpolated too: that input
-        else:
-            vt = next(iter(g.values()))[1]
-            pin = m.add_type(OP_TYPE_POINTER_, SC_INPUT_, vt)
-            nv = m.new_id(); m._insert_decl([4 << 16 | OP_VARIABLE, pin, nv, SC_INPUT_]); m.vars[nv] = (pin, SC_INPUT_)
-            at = next(k for k, y in enumerate(m.ins) if y[0] & 0xffff == OP_DECORATE_)
-            name = lit_string(f'dm_vertexattr{a}')
-            m.ins[at:at] = [[(2 + len(name)) << 16 | OP_NAME_, nv, *name], [4 << 16 | OP_DECORATE_, nv, DEC_LOCATION_, a]]
-            new_vars.append(nv)
-        for ov, _ in g.values(): old[ov] = nv
-    bary = {vid for vid in m.interface() if m.vars.get(vid, (0, 0))[1] == SC_INPUT_ and m.decos.get(vid, {}).get(DEC_BUILTIN_) in ([BUILTIN_BARY], [BUILTIN_BARY_NOPERSP])}
-    if not old and not bary: return []
-    priv = {}   # Input pointer type -> Private pointer type, for the weights' variable and its chains
-    def private_ptr(pt):
-        if pt not in priv: priv[pt] = m.add_type(OP_TYPE_POINTER_, SC_PRIVATE_, m.pointee(pt)[1])
-        return priv[pt]
-    third = None
-    if bary:
+    def ensure_bary(bi):
+        if bi in bary_by_bi: return bary_by_bi[bi]
         f32 = m.find_type(OP_TYPE_FLOAT_, 32) or m.add_type(OP_TYPE_FLOAT_, 32)
         v3 = m.add_type(OP_TYPE_VECTOR, f32, 3)
-        k = m.add_const(f32, struct.unpack('<I', struct.pack('<f', 1.0 / 3.0))[0])
-        third = m.new_id(); m._insert_decl([6 << 16 | OP_CONSTANT_COMPOSITE, v3, third, k, k, k])
-        for vid in bary: private_ptr(m.vars[vid][0])
-        reach = set(bary)   # every chain's pointer type made before the walk below: add_type inserts into m.ins, which the walk must not see change
+        pv3 = m.add_type(OP_TYPE_POINTER_, SC_INPUT_, v3)
+        bv = m.new_id(); m._insert_decl([4 << 16 | OP_VARIABLE, pv3, bv, SC_INPUT_]); m.vars[bv] = (pv3, SC_INPUT_)
+        at = next(k for k, y in enumerate(m.ins) if y[0] & 0xffff == OP_DECORATE_)
+        bname = lit_string('dm_bary_np' if bi == BUILTIN_BARY_NOPERSP else 'dm_bary')
+        m.ins[at:at] = [[(2 + len(bname)) << 16 | OP_NAME_, bv, *bname], [4 << 16 | OP_DECORATE_, bv, DEC_BUILTIN_, bi]]
+        bary_by_bi[bi] = bv; new_vars.append(bv)
+        return bv
+
+    old = {}        # old dm_pv<a>_<v> var id -> (pv_arr_var, vertex_const_id, p_in_vt)
+    interp_fix = [] # (iv_var, pv_arr_var, vt, p_in_vt, bary_var_or_None) for Location a also read interpolated
+    priv_vars = set()
+    for a, g in sorted(groups.items()):
+        vt = next(iter(g.values()))[1]
+        arr_t = m.add_type(OP_TYPE_ARRAY, vt, c_three)
+        p_arr = m.add_type(OP_TYPE_POINTER_, SC_INPUT_, arr_t)
+        p_in_vt = m.add_type(OP_TYPE_POINTER_, SC_INPUT_, vt)
+        pv = m.new_id(); m._insert_decl([4 << 16 | OP_VARIABLE, p_arr, pv, SC_INPUT_]); m.vars[pv] = (p_arr, SC_INPUT_)
+        at = next(k for k, y in enumerate(m.ins) if y[0] & 0xffff == OP_DECORATE_)
+        name = lit_string(f'dm_pv{a}')
+        m.ins[at:at] = [[(2 + len(name)) << 16 | OP_NAME_, pv, *name],
+                        [4 << 16 | OP_DECORATE_, pv, DEC_LOCATION_, a],
+                        [3 << 16 | OP_DECORATE_, pv, DEC_PER_VERTEX]]
+        new_vars.append(pv)
+        for v_idx, (ov, _) in g.items(): old[ov] = (pv, c_idx[v_idx], p_in_vt)
+        if a in ins:
+            iv, ivt = ins[a]
+            if ivt == vt:
+                decs = m.decos.get(iv, {})
+                is_float = m.op(m.scalar_of(vt)) == OP_TYPE_FLOAT_
+                is_flat = DEC_FLAT in decs
+                bv = None
+                if is_float and not is_flat:
+                    bv = ensure_bary(BUILTIN_BARY_NOPERSP if DEC_NOPERSP in decs else BUILTIN_BARY)
+                interp_fix.append((iv, pv, vt, p_in_vt, bv))
+                priv_vars.add(iv)
+
+    priv_ptr_map = {}
+    def private_ptr(pt):
+        if pt not in priv_ptr_map: priv_ptr_map[pt] = m.add_type(OP_TYPE_POINTER_, SC_PRIVATE_, m.pointee(pt)[1])
+        return priv_ptr_map[pt]
+
+    if priv_vars:
+        for vid in priv_vars: private_ptr(m.vars[vid][0])
+        reach = set(priv_vars)
         for x in list(m.ins):
-            if x[0] & 0xffff in (OP_ACCESS_CHAIN_, OP_IN_BOUNDS_) and x[3] in reach: reach.add(x[2]); private_ptr(x[1])
-    out, moved, chains = [], [], set(bary)
+            if x[0] & 0xffff in (OP_ACCESS_CHAIN_, OP_IN_BOUNDS_) and x[3] in reach:
+                reach.add(x[2]); private_ptr(x[1])
+
+    out, moved, chains = [], [], set(priv_vars)
     for x in m.ins:
         op = x[0] & 0xffff
         if op == OP_VARIABLE and len(x) >= 4 and x[2] in old: continue
         if op in (OP_NAME_, OP_DECORATE_) and x[1] in old: continue
-        if op == OP_DECORATE_ and x[1] in bary and x[2] == DEC_BUILTIN_: continue
-        if op == OP_VARIABLE and len(x) >= 4 and x[2] in bary:   # the weights: a private variable holding (1/3, 1/3, 1/3), declared after its new types
-            moved.append([5 << 16 | OP_VARIABLE, private_ptr(x[1]), x[2], SC_PRIVATE_, third]); continue
+        if op == OP_DECORATE_ and x[1] in priv_vars and x[2] in (DEC_LOCATION_, DEC_FLAT, DEC_NOPERSP, DEC_CENTROID, DEC_SAMPLE): continue
+        if op == OP_VARIABLE and len(x) >= 4 and x[2] in priv_vars:
+            moved.append([4 << 16 | OP_VARIABLE, private_ptr(x[1]), x[2], SC_PRIVATE_]); continue
         if op in (OP_ACCESS_CHAIN_, OP_IN_BOUNDS_):
-            if x[3] in old: x = [x[0], x[1], x[2], old[x[3]], *x[4:]]   # each old variable was one vertex's vec4: the same indices into the interpolated input
-            elif x[3] in chains: chains.add(x[2]); x = [x[0], private_ptr(x[1]), *x[2:]]
-        elif op == OP_LOAD and x[3] in old: x = [x[0], x[1], x[2], old[x[3]], *x[4:]]
+            if x[3] in old:
+                pv, cv, _ = old[x[3]]
+                x = [(len(x) + 1) << 16 | op, x[1], x[2], pv, cv, *x[4:]]
+            elif x[3] in chains:
+                chains.add(x[2]); x = [x[0], private_ptr(x[1]), *x[2:]]
+        elif op == OP_LOAD and x[3] in old:
+            pv, cv, p_in_vt = old[x[3]]
+            tmp = m.new_id()
+            out.append([5 << 16 | OP_ACCESS_CHAIN_, p_in_vt, tmp, pv, cv])
+            x = [x[0], x[1], x[2], tmp, *x[4:]]
         out.append(x)
     m.ins = out
     for x in moved: m._insert_decl(x)
-    # no BaryCoordKHR or PerVertexKHR is left: the capability and extension go too, or a device without them refuses the module
-    m.ins = [x for x in m.ins if not (x[0] & 0xffff == OP_CAPABILITY and x[1] == 5284) and not (x[0] & 0xffff == OP_EXTENSION and string_at(x, 1)[0] in ('SPV_KHR_fragment_shader_barycentric', 'SPV_NV_fragment_shader_barycentric'))]
+
+    if interp_fix:
+        f32 = m.find_type(OP_TYPE_FLOAT_, 32) or m.add_type(OP_TYPE_FLOAT_, 32)
+        v3 = m.add_type(OP_TYPE_VECTOR, f32, 3)
+        init_ops = []
+        bary_loaded = {}
+        for iv, pv, vt, p_in_vt, bv in interp_fix:
+            if bv is None:
+                p0, v0 = m.new_id(), m.new_id()
+                init_ops += [[5 << 16 | OP_ACCESS_CHAIN_, p_in_vt, p0, pv, c_idx[0]],
+                             [4 << 16 | OP_LOAD, vt, v0, p0],
+                             [3 << 16 | OP_STORE, iv, v0]]
+            else:
+                if bv not in bary_loaded:
+                    bl, bx, by, bz = (m.new_id() for _ in range(4))
+                    init_ops += [[4 << 16 | OP_LOAD, v3, bl, bv],
+                                 [5 << 16 | OP_COMPOSITE_EXTRACT, f32, bx, bl, 0],
+                                 [5 << 16 | OP_COMPOSITE_EXTRACT, f32, by, bl, 1],
+                                 [5 << 16 | OP_COMPOSITE_EXTRACT, f32, bz, bl, 2]]
+                    bary_loaded[bv] = (bx, by, bz)
+                bx, by, bz = bary_loaded[bv]
+                p0, p1, p2, v0, v1, v2 = (m.new_id() for _ in range(6))
+                t0, t1, t2, s01, val = (m.new_id() for _ in range(5))
+                mul_op = OP_VTS if m.op(vt) == OP_TYPE_VECTOR else OP_FMUL
+                init_ops += [[5 << 16 | OP_ACCESS_CHAIN_, p_in_vt, p0, pv, c_idx[0]],
+                             [4 << 16 | OP_LOAD, vt, v0, p0],
+                             [5 << 16 | OP_ACCESS_CHAIN_, p_in_vt, p1, pv, c_idx[1]],
+                             [4 << 16 | OP_LOAD, vt, v1, p1],
+                             [5 << 16 | OP_ACCESS_CHAIN_, p_in_vt, p2, pv, c_idx[2]],
+                             [4 << 16 | OP_LOAD, vt, v2, p2],
+                             [5 << 16 | mul_op, vt, t0, v0, bx],
+                             [5 << 16 | mul_op, vt, t1, v1, by],
+                             [5 << 16 | mul_op, vt, t2, v2, bz],
+                             [5 << 16 | OP_FADD, vt, s01, t0, t1],
+                             [5 << 16 | OP_FADD, vt, val, s01, t2],
+                             [3 << 16 | OP_STORE, iv, val]]
+        k = first_block_insert_point(m, m.entry_function())
+        m.ins[k:k] = init_ops
+
     m.index()
-    gone = set(old) | bary
-    iface = [v for v in m.interface() if v not in gone] + [v for v in new_vars if v not in m.interface()]
+    gone = set(old)
+    cur_iface = m.interface()
+    iface = [v for v in cur_iface if v not in gone] + [v for v in new_vars if v not in cur_iface]
     _, k = string_at(m.entry, 3)
     ep = m.entry[:k] + iface; ep[0] = len(ep) << 16 | (ep[0] & 0xffff)
     for i, x in enumerate(m.ins):

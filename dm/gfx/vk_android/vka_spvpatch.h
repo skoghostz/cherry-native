@@ -88,3 +88,33 @@ uint32_t *vka_spv_i64_ptr(const uint32_t *w, size_t nw, size_t *out_nw, int *sit
 // (slot >> 5) of the storage buffer at fb_set / fb_binding (DM_VK_LOOP_GUARD, vka_spvpatch.c vka_spv_loop_guard). A malloc'd copy (*out_nw words, *loops the loops); NULL with err
 // empty when the module is not compute or has no loop, NULL with the reason in err when it cannot be rewritten
 uint32_t *vka_spv_loop_guard(const uint32_t *w, size_t nw, uint32_t limit, uint32_t slot, uint32_t report_word, uint32_t fb_set, uint32_t fb_binding, size_t *out_nw, int *loops, char *err, size_t errn);
+
+// Phase 3: Geometry-Shader emulation of PerVertexKHR + BaryCoordKHR on devices without VK_KHR_fragment_shader_barycentric (e.g., Adreno 725 Turnip).
+typedef struct {
+    uint32_t out_mask;
+    uint8_t  out_kind[32];   // 0=none, 1=float, 2=sint, 3=uint
+    uint8_t  out_comps[32];  // 1..4
+    uint8_t  has_psize;
+    uint8_t  clip_len;
+    uint8_t  cull_len;
+    uint8_t  has_layer;
+    uint8_t  has_vpindex;
+} vka_vs_out_sig;
+int vka_spv_vs_outs(const uint32_t *w, size_t nw, vka_vs_out_sig *out);
+
+typedef struct {
+    uint32_t in_mask;        // ordinary (non-PerVertex) FS input locations
+    uint32_t pv_mask;        // original PerVertexKHR FS input locations
+    uint8_t  pv_loc[32][3];  // assigned Flat FS input locations for vertex 0, 1, 2 of each L in pv_mask
+    uint8_t  pv_kind[32];    // 1=float, 2=sint, 3=uint
+    uint8_t  pv_comps[32];   // 1..4
+    uint8_t  in_kind[32];    // 1=float, 2=sint, 3=uint
+    uint8_t  in_comps[32];   // 1..4
+    uint8_t  bary_persp;     // 1 if BaryCoordKHR used
+    uint8_t  bary_nopersp;   // 1 if BaryCoordNoPerspKHR used
+    uint8_t  bary_loc_p;     // assigned smooth vec3 location
+    uint8_t  bary_loc_np;    // assigned NoPerspective vec3 location
+    uint8_t  active;         // 1 if GS barycentric emulation is needed
+} vka_bary_gs_info;
+uint32_t *vka_spv_bary_to_gs(const uint32_t *w, size_t nw, uint32_t max_locs, vka_bary_gs_info *info, size_t *out_nw, char *err, size_t errn);
+uint32_t *vka_spv_make_bary_gs(const vka_vs_out_sig *vs, const vka_bary_gs_info *fs, size_t *out_nw, char *err, size_t errn);

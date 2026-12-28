@@ -37,6 +37,7 @@ static vka_lylife g_ly = VKA_LYLIFE_INIT(layer_drop);   // the run-time layer's 
 static _Atomic unsigned g_layer_gen; static time_t g_layer_mt, g_layer_polled; static off_t g_layer_sz; static unsigned g_layer_n;
 static char g_lib_path[1024];                       // the library loaded (vka_shader_lib_path)
 static int g_kept;                                  // the library is one a chain move kept (sampled-keep.json beside it, lib_load; VKA_KEPT_*): the layer verifies the shaders played (vka_prog_shaders)
+static int g_bary_layer_upgrade;                    // Phase 3: older library played with DM_VK_GS_BARY=1 -> upgrade visible flattened LDTRAM pixel shaders on demand in the live layer
 static _Atomic int g_check_due;                     // DM_VK_SHLIB_CHECK: the check is to run (lib_ready)
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 
@@ -209,6 +210,13 @@ static int lib_load(void) {
         if (kf) { char kb[1024]; size_t kn = fread(kb, 1, sizeof kb - 1, kf); fclose(kf); kb[kn] = 0; g_kept = vka_kept_kind(kb); }
         if (g_kept == VKA_KEPT_KNOWN) VLOGQ(shader, "shader layer: the library was kept through a known transition: played as this version's, its shaders are not asked of the layer");
         else if (g_kept) VLOGQ(shader, "shader layer: the library is a sampled keep: the shaders played are asked of the layer to verify them, and a differing one is the layer's");
+        if (!V.bary && V.geom && VKA_ENV("DM_VK_GS_BARY", 1) && layer_root()) {
+            char lvk[17]; vka_shlib_str(g_lib.h->vk_chain, lvk);
+            if (strcmp(lvk, DMSH_VK_CHAIN) != 0) {
+                g_bary_layer_upgrade = 1;
+                VLOG("shader layer: older library %s played with DM_VK_GS_BARY=1: visible LDTRAM pixel shaders are upgraded on demand in the live layer (%s) for Phase 3", lvk, layer_root());
+            }
+        }
     }
     // The translator's answers in the header against this device: modules built for 64-lane subgroups split ballots and shuffles into 32-lane halves, so they are right on
     // 32 or 64 lanes; storage buffers are bound rounded down to ssbo_align, which the device's alignment must divide (android/SHADERS.md "Translator answers")
@@ -732,34 +740,57 @@ static void attr_flat(uint64_t key, uint32_t **w, size_t *nb) {
     size_t n = *nb / 4; uint32_t *s = *w;
     if (!on || n < 5 || s[0] != 0x07230203u) return;
     uint32_t bound = s[3]; uint8_t *st = calloc(bound ? bound : 1, 1); uint32_t *base = calloc(bound ? bound : 1, 4);
-    if (!st || !base) { free(st); free(base); return; }   // st: 1 a dm_vertexattr input, 2 already Flat, 4 bitcast
+    uint8_t *cmask = calloc(bound ? bound : 1, 1), *bc_m = calloc(bound ? bound : 1, 1), *use_m = calloc(bound ? bound : 1, 1);
+    uint32_t *cval = malloc((bound ? bound : 1) * sizeof *cval), *loc = calloc(bound ? bound : 1, 4);
+    if (!st || !base || !cmask || !bc_m || !use_m || !cval || !loc) { free(st); free(base); free(cmask); free(bc_m); free(use_m); free(cval); free(loc); return; }
+    memset(cval, 0xff, (bound ? bound : 1) * sizeof *cval);
     size_t ins = 0, i = 5;
     for (; i < n;) {
         uint32_t op = s[i] & 0xffff, len = s[i] >> 16; if (!len || i + len > n) goto out;
         if (op == 5 && len >= 3 && s[i + 1] < bound && !strncmp((const char *)(s + i + 2), "dm_vertexattr", 13)) st[s[i + 1]] |= 1;
         if (op == 71 && len >= 3 && s[i + 1] < bound && s[i + 2] == 14) st[s[i + 1]] |= 2;
+        if (op == 71 && len >= 4 && s[i + 1] < bound && s[i + 2] == 30) loc[s[i + 1]] = s[i + 3] + 1;
+        if (op == 43 && len == 4 && s[i + 2] < bound) cval[s[i + 2]] = s[i + 3];
         if (op == 54) break;   // OpFunction
         if (!ins && !(op == 17 || op == 10 || op == 11 || op == 14 || op == 15 || op == 16 || op == 331 || (op >= 2 && op <= 8) || op == 330 || (op >= 71 && op <= 75) || op == 332 || op == 5632 || op == 5633 || op == 317)) ins = i;
         i += len;
     }
     for (; i < n;) {
         uint32_t op = s[i] & 0xffff, len = s[i] >> 16; if (!len || i + len > n) goto out;
-        if ((op == 65 || op == 66) && len >= 4 && s[i + 2] < bound && s[i + 3] < bound && (st[s[i + 3]] & 1)) base[s[i + 2]] = s[i + 3];   // OpAccessChain
-        else if (op == 61 && len >= 4 && s[i + 2] < bound && s[i + 3] < bound) { uint32_t p = s[i + 3]; uint32_t b = (st[p] & 1) ? p : base[p]; if (b) base[s[i + 2]] = b; }   // OpLoad
-        else if (op == 124 && len >= 4 && s[i + 3] < bound && base[s[i + 3]]) st[base[s[i + 3]]] |= 4;   // OpBitcast
+        if ((op == 65 || op == 66) && len >= 4 && s[i + 2] < bound && s[i + 3] < bound && (st[s[i + 3]] & 1)) {
+            base[s[i + 2]] = s[i + 3];
+            cmask[s[i + 2]] = (len >= 5 && s[i + 4] < bound && cval[s[i + 4]] < 4) ? (uint8_t)(1u << cval[s[i + 4]]) : 0xf;
+        } else if (op == 61 && len >= 4 && s[i + 2] < bound && s[i + 3] < bound) {
+            uint32_t p = s[i + 3]; uint32_t b = (st[p] & 1) ? p : base[p];
+            if (b) { base[s[i + 2]] = b; cmask[s[i + 2]] = (st[p] & 1) ? 0xf : cmask[p]; }
+        } else if (op == 81 && len >= 5 && s[i + 2] < bound && s[i + 3] < bound && base[s[i + 3]]) {
+            base[s[i + 2]] = base[s[i + 3]]; cmask[s[i + 2]] = s[i + 4] < 4 ? (uint8_t)(1u << s[i + 4]) : cmask[s[i + 3]];
+        } else if (op == 83 && len >= 4 && s[i + 2] < bound && s[i + 3] < bound && base[s[i + 3]]) {
+            base[s[i + 2]] = base[s[i + 3]]; cmask[s[i + 2]] = cmask[s[i + 3]];
+        } else if (op == 79 && len >= 5 && s[i + 2] < bound) {
+            uint32_t b = s[i + 3] < bound && base[s[i + 3]] ? base[s[i + 3]] : s[i + 4] < bound ? base[s[i + 4]] : 0;
+            if (b) { base[s[i + 2]] = b; cmask[s[i + 2]] = 0xf; }
+        } else if (op == 124 && len >= 4 && s[i + 3] < bound && base[s[i + 3]]) {
+            uint32_t b = base[s[i + 3]]; st[b] |= 4; bc_m[b] |= cmask[s[i + 3]];
+        } else {
+            for (uint32_t k = 3; k < len; k++) if (s[i + k] < bound && base[s[i + k]]) use_m[base[s[i + k]]] |= cmask[s[i + k]];
+        }
         i += len;
     }
-    int nd = 0; for (uint32_t id = 1; id < bound; id++) if ((st[id] & 5) == 5 && !(st[id] & 2)) nd++;
+    int nd = 0; uint32_t loc_m = 0, bcm = 0, usm = 0;
+    for (uint32_t id = 1; id < bound; id++) if ((st[id] & 5) == 5 && !(st[id] & 2)) {
+        nd++; if (loc[id] && loc[id] <= 32) loc_m |= 1u << (loc[id] - 1); bcm |= bc_m[id]; usm |= use_m[id];
+    }
     if (nd && ins) {
         uint32_t *o = malloc((n + (size_t)nd * 3) * 4); if (!o) goto out;
         memcpy(o, s, ins * 4); size_t k = ins;
         for (uint32_t id = 1; id < bound; id++) if ((st[id] & 5) == 5 && !(st[id] & 2)) { o[k++] = 3u << 16 | 71; o[k++] = id; o[k++] = 14; }
         memcpy(o + k, s + ins, (n - ins) * 4); k += n - ins;
         free(*w); *w = o; *nb = k * 4;
-        static _Atomic int lg; if (atomic_fetch_add(&lg, 1) < 6) VLOG("pixel shader %016llx: %d per-vertex inputs read as integers made Flat (DM_VK_ATTR_FLAT)", (unsigned long long)key, nd);
+        static _Atomic int lg; if (atomic_fetch_add(&lg, 1) < 6) VLOG("pixel shader %016llx: %d per-vertex inputs read as integers made Flat (DM_VK_ATTR_FLAT, loc=%#x, bc=%#x, other=%#x)", (unsigned long long)key, nd, loc_m, bcm, usm);
     }
 out:
-    free(st); free(base);
+    free(st); free(base); free(cmask); free(bc_m); free(use_m); free(cval); free(loc);
 }
 // DM_VK_TEXID_HIST=<pixel shader key> (restart, diagnostic): that pixel shader counts, in a host-visible histogram of 32768 words reached by its device address, the
 // bindless texture index of each sample it takes (the result of its UMin(…, 1048575) index clamps); vka_texhist_poll logs the most sampled IDs with their textures
@@ -922,10 +953,31 @@ static void texid_hist(uint64_t key, uint32_t **w, size_t *nb) {
     VLOG("texid hist: shader %016llx: %zu records (raw handles, ldg %u) instrumented", (unsigned long long)key, nrec, ldg_fn);
     VLOG("texid hist: shader %016llx: %zu texture index clamps instrumented, histogram at %#llx (DM_VK_TEXID_HIST)", (unsigned long long)key, nhit, (unsigned long long)g_th_bda);
 }
+// Phase 3: max location count available for GS barycentric emulation (<= 32, bounded by device limits).
+static uint32_t bary_gs_max_locs(void) {
+    uint32_t go = V.props.limits.maxGeometryOutputComponents / 4;
+    uint32_t fi = V.props.limits.maxFragmentInputComponents / 4;
+    uint32_t m = go < fi ? go : fi;
+    if (!m || m > 32) m = 32;
+    return m;
+}
+static int bary_to_gs_words(uint64_t key, const dmsh_vk_entry *e, uint32_t **w, size_t *nb, vka_bary_gs_info *info_out) {
+    if (V.bary || !V.geom || e->stage != DMSH_VK_STAGE_FS) return 0;
+    vka_bary_gs_info info; size_t on = 0; char er[256] = "";
+    uint32_t *o = vka_spv_bary_to_gs(*w, *nb / 4, bary_gs_max_locs(), &info, &on, er, sizeof er);
+    if (!o) {
+        if (er[0]) { static _Atomic int k; if (atomic_fetch_add(&k, 1) < 8) VLOG("pixel shader %016llx: GS barycentric fallback to flatten (%s)", (unsigned long long)key, er); }
+        return 0;
+    }
+    if (info_out) *info_out = info;
+    free(*w); *w = o; *nb = on * 4;
+    return 1;
+}
 // A library module's words. With the mesh draws drawn through compute (V.memu, vka_memu.c), a pixel shader of per-primitive inputs is only ever drawn behind the generated
 // vertex shader: every module of it is made from its words with those inputs flat (vka_memu_fs_flat), so the variants and retypes made from them are too. A pixel shader the
-// profile names in fs_nan_zero has its colour outputs made finite here for the same reason (fs_nan_zero)
-static uint32_t *lib_words(const vka_shlib *L, const dmsh_vk_entry *e, const dmsh_vk_module *m, size_t *nb, char *err, size_t errn) {
+// profile names in fs_nan_zero has its colour outputs made finite here for the same reason (fs_nan_zero).
+// use_bary_gs: 1 = rewrite PerVertexKHR/BaryCoordKHR for synthetic GS emulation (vka_spv_bary_to_gs) instead of flattening.
+static uint32_t *lib_words_ex(const vka_shlib *L, const dmsh_vk_entry *e, const dmsh_vk_module *m, size_t *nb, char *err, size_t errn, int use_bary_gs) {
     uint32_t *w = vka_shlib_spirv(L, m, nb, err, errn);
     // Refuse only modules declaring Int64ImageEXT. Ordinary modules and buffer
     // address lowering remain available on devices without 64-bit image atomics.
@@ -946,10 +998,17 @@ static uint32_t *lib_words(const vka_shlib *L, const dmsh_vk_entry *e, const dms
         if (o) { free(w); w = o; *nb = on * 4; }
         else if (e2[0]) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VRED("pixel shader %016llx: per-primitive inputs not made flat (%s): its pipelines are refused", (unsigned long long)e->key, e2); }
     }
-    if (w && e && e->stage == DMSH_VK_STAGE_FS) bary_flatten(e->key, e, &w, nb);   // 350: every module of a pixel shader, on a device without barycentrics (a library built before per_vertex_inputs)
+    if (w && e && e->stage == DMSH_VK_STAGE_FS) {
+        if (use_bary_gs) {
+            if (!bary_to_gs_words(e->key, e, &w, nb, NULL)) { snprintf(err, errn, "GS barycentric rewrite unavailable"); free(w); return NULL; }
+        } else bary_flatten(e->key, e, &w, nb);   // 350: every module of a pixel shader, on a device without barycentrics
+    }
     if (w && e && e->stage == DMSH_VK_STAGE_FS) kill_demote(e->key, &w, nb);   // 350 (PR #965): early discards ahead of implicit derivatives made demotions, in every module of a pixel shader
     if (w && e && e->stage == DMSH_VK_STAGE_CS) loop_guard(e->key, &w, nb);   // 350: DM_VK_LOOP_GUARD (off by default), every module of a compute shader
     return w;
+}
+static uint32_t *lib_words(const vka_shlib *L, const dmsh_vk_entry *e, const dmsh_vk_module *m, size_t *nb, char *err, size_t errn) {
+    return lib_words_ex(L, e, m, nb, err, errn, 0);
 }
 static VkShaderModule spv_module_(VkDevice dev, const vka_shlib *L, const dmsh_vk_entry *e, const dmsh_vk_module *m, uint64_t key, const char **why, char *err, size_t errn, uint8_t *fcomp, dmsh_vk_bind *legacy, dmsh_vk_entry *vin, int deferred) {
     if (deferred && !legacy && !fcomp && !vin) return VK_NULL_HANDLE;
@@ -1301,7 +1360,7 @@ struct vka_texmod { struct vka_texmod *next; vka_texmod_key k; vka_mh h; };
 static struct vka_texmod *tex_find(struct vka_texmod *l, const vka_texmod_key *k) { for (; l; l = l->next) if (!memcmp(&l->k, k, sizeof *k)) break; return l; }
 static vka_texmod_key tex_key(const vka_texmod_key *key) {   // (every byte set: the keys are compared whole)
     vka_texmod_key k; memset(&k, 0, sizeof k); k.variant = key->variant; k.vin_u = key->vin_u; k.vin_s = key->vin_s; k.fout_u = key->fout_u; k.fout_s = key->fout_s;
-    k.frz = key->frz; k.tex_u = key->tex_u; k.tex_s = key->tex_s; k.tess_mode = key->tess_mode;
+    k.frz = key->frz; k.tex_u = key->tex_u; k.tex_s = key->tex_s; k.tess_mode = key->tess_mode; k.bary_gs = key->bary_gs;
     return k;
 }
 int vka_shader_tex_range(const vka_shader *s) {
@@ -1317,7 +1376,7 @@ VkShaderModule vka_shader_tex_module(vka_shader *s, const vka_texmod_key *key) {
     pthread_mutex_unlock(&g_mu);
     if (have) return mod;
     const dmsh_vk_module *m = vka_shlib_module(s->lib, s->e, k.variant);
-    size_t nb = 0; uint32_t *w = m ? lib_words(s->lib, s->e, m, &nb, err, sizeof err) : NULL;
+    size_t nb = 0; uint32_t *w = m ? lib_words_ex(s->lib, s->e, m, &nb, err, sizeof err, k.bary_gs) : NULL;
     if (!m) snprintf(err, sizeof err, "no module of variant %d", k.variant);
     if (w) prep_words(s->e, s->key, &w, &nb);
     size_t on = 0; uint32_t *o;
@@ -1347,14 +1406,155 @@ VkShaderModule vka_shader_tex_module(vka_shader *s, const vka_texmod_key *key) {
 }
 int vka_shader_tex_ok(vka_shader *s, const vka_texmod_key *key) { vka_texmod_key k = tex_key(key); MOD_ASK(tex_find(s->tex, &k), vka_shader_tex_module(s, &k)) }
 
+// ---------- Phase 3: Geometry-Shader emulation of PerVertexKHR + BaryCoordKHR ----------
+int vka_shader_bary_gs_want(vka_shader *fs) {
+    if (!fs || !fs->e || fs->e->stage != DMSH_VK_STAGE_FS || V.bary || !V.geom || fs->own_mod || !VKA_ENV("DM_VK_GS_BARY", 1)) return 0;
+    if (vka_pso_bary_skip(fs->key)) return 0;
+    pthread_mutex_lock(&g_mu);
+    uint8_t st = fs->bary_gs_state;
+    pthread_mutex_unlock(&g_mu);
+    if (st) return st == 1;
+    const dmsh_vk_module *m = vka_shlib_module(fs->lib, fs->e, DMSH_VK_MOD_BASE);
+    size_t nb = 0; char err[256] = "";
+    uint32_t *w = m ? vka_shlib_spirv(fs->lib, m, &nb, err, sizeof err) : NULL;
+    int max_kb = VKA_ENV("DM_VK_GS_BARY_MAX_KB", 512);
+    if (w && max_kb > 0 && nb > (size_t)max_kb * 1024u) {
+        free(w); w = NULL;
+        snprintf(err, sizeof err, "SPIR-V %.0f KiB > DM_VK_GS_BARY_MAX_KB=%d", nb / 1024.0, max_kb);
+    }
+    vka_bary_gs_info info; memset(&info, 0, sizeof info);
+    size_t on = 0; uint32_t *o = w ? vka_spv_bary_to_gs(w, nb / 4, bary_gs_max_locs(), &info, &on, err, sizeof err) : NULL;
+    free(w); free(o);
+    int ok = o != NULL && info.active;
+    if (!ok && err[0]) {
+        static _Atomic int nf;
+        if (atomic_fetch_add(&nf, 1) < 16) VLOG("pixel shader %016llx: GS barycentric skipped (%s), using bary_flatten", (unsigned long long)fs->key, err);
+    }
+    pthread_mutex_lock(&g_mu);
+    if (!fs->bary_gs_state) {
+        if (ok) { fs->bary_gs = info; fs->bary_gs_state = 1; }
+        else fs->bary_gs_state = 2;
+    }
+    st = fs->bary_gs_state;
+    pthread_mutex_unlock(&g_mu);
+    if (ok && st == 1) {
+        static _Atomic uint64_t nready; uint64_t n = atomic_fetch_add(&nready, 1) + 1;
+        if (n <= 4 || !(n & (n - 1)))
+            VLOG("pixel shader %016llx: PerVertexKHR/BaryCoordKHR -> GS emulation ready (%.0f KiB, pv=%#x, in=%#x, bary=%u/%u; %llu shaders so far; DM_VK_GS_BARY)",
+                 (unsigned long long)fs->key, nb / 1024.0, info.pv_mask, info.in_mask, info.bary_persp, info.bary_nopersp, (unsigned long long)n);
+    }
+    return st == 1;
+}
+
+VkShaderModule vka_shader_bary_fs_module(vka_shader *fs, int variant, uint32_t fout_u, uint32_t fout_s) {
+    if (!fs || variant < 0 || variant > DMSH_VK_MOD_SHUFFLE_LDS) return VK_NULL_HANDLE;
+    if (fout_u | fout_s) {
+        VkShaderModule mod = VK_NULL_HANDLE; char err[256] = "";
+        pthread_mutex_lock(&g_mu);
+        held(fs, "bary gs fout");
+        struct vka_vinmod *v = vin_find(fs->bary_fout, fout_u, fout_s); int have = v && vka_mh_get(&v->h, &mod);
+        pthread_mutex_unlock(&g_mu);
+        if (!have) {
+            const dmsh_vk_module *m = vka_shlib_module(fs->lib, fs->e, DMSH_VK_MOD_BASE);
+            size_t nb = 0; uint32_t *w = m ? lib_words_ex(fs->lib, fs->e, m, &nb, err, sizeof err, 1) : NULL;
+            if (w) prep_words(fs->e, fs->key, &w, &nb);
+            size_t on = 0; uint32_t *o = w ? vka_spv_fout_retype(w, nb / 4, fout_u, fout_s, &on, err, sizeof err) : NULL;
+            if (o) { VkShaderModuleCreateInfo ci = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = on * 4, .pCode = o};
+                     VkResult r = vk.vkCreateShaderModule(V.dev, &ci, NULL, &mod); if (r) mod = VK_NULL_HANDLE; }
+            free(w); free(o);
+            mod = vin_put(&fs->bary_fout, fout_u, fout_s, mod);
+        }
+        return mod;
+    }
+    pthread_mutex_lock(&g_mu); held(fs, "bary gs fs"); VkShaderModule have = fs->bary_mods[variant]; pthread_mutex_unlock(&g_mu);
+    if (have) return have;
+    const dmsh_vk_module *m = vka_shlib_module(fs->lib, fs->e, variant);
+    if (!m) return VK_NULL_HANDLE;
+    char err[256] = ""; size_t nb = 0;
+    uint32_t *w = lib_words_ex(fs->lib, fs->e, m, &nb, err, sizeof err, 1);
+    if (!w) return VK_NULL_HANDLE;
+    prep_words(fs->e, fs->key, &w, &nb);
+    VkShaderModuleCreateInfo ci = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = nb, .pCode = w};
+    VkShaderModule mod = VK_NULL_HANDLE; VkResult r = vk.vkCreateShaderModule(V.dev, &ci, NULL, &mod);
+    free(w);
+    if (r) { static _Atomic int ne; if (atomic_fetch_add(&ne, 1) < 8) VRED("pixel shader %016llx: GS barycentric FS module vkCreateShaderModule %d", (unsigned long long)fs->key, r); return VK_NULL_HANDLE; }
+    pthread_mutex_lock(&g_mu);
+    have = fs->bary_mods[variant];
+    if (!have) fs->bary_mods[variant] = mod;
+    pthread_mutex_unlock(&g_mu);
+    if (have) { vk.vkDestroyShaderModule(V.dev, mod, NULL); return have; }
+    return mod;
+}
+
+typedef struct vka_bary_gs_ent { struct vka_bary_gs_ent *next; vka_vs_out_sig vs; vka_bary_gs_info fs; VkShaderModule mod; } vka_bary_gs_ent;
+static vka_bary_gs_ent *g_bary_gs_cache;
+static pthread_mutex_t g_bary_gs_mu = PTHREAD_MUTEX_INITIALIZER;
+
+VkShaderModule vka_shader_bary_gs_module(vka_shader *vs, vka_shader *fs) {
+    if (!vs || !fs || !vka_shader_bary_gs_want(fs)) return VK_NULL_HANDLE;
+    // Ensure VS output signature is cached once per vertex shader.
+    pthread_mutex_lock(&g_mu);
+    uint8_t vok = vs->vs_outs_ok;
+    vka_vs_out_sig vsig = vs->vs_outs;
+    vka_bary_gs_info finfo = fs->bary_gs;
+    pthread_mutex_unlock(&g_mu);
+    if (!vok) {
+        const dmsh_vk_module *m = vka_shlib_module(vs->lib, vs->e, DMSH_VK_MOD_BASE);
+        size_t nb = 0; char err[128] = "";
+        uint32_t *w = m ? vka_shlib_spirv(vs->lib, m, &nb, err, sizeof err) : NULL;
+        int ok = w && vka_spv_vs_outs(w, nb / 4, &vsig) == 0;
+        free(w);
+        pthread_mutex_lock(&g_mu);
+        if (!vs->vs_outs_ok) { if (ok) { vs->vs_outs = vsig; vs->vs_outs_ok = 1; } else vs->vs_outs_ok = 2; }
+        vok = vs->vs_outs_ok; vsig = vs->vs_outs;
+        pthread_mutex_unlock(&g_mu);
+    }
+    if (vok != 1) return VK_NULL_HANDLE;
+
+    // Look up cached synthetic GS by exact (vs_out_sig, fs_bary_gs_info) pair.
+    pthread_mutex_lock(&g_bary_gs_mu);
+    for (vka_bary_gs_ent *e = g_bary_gs_cache; e; e = e->next) {
+        if (!memcmp(&e->vs, &vsig, sizeof vsig) && !memcmp(&e->fs, &finfo, sizeof finfo)) {
+            VkShaderModule mod = e->mod; pthread_mutex_unlock(&g_bary_gs_mu); return mod;
+        }
+    }
+    pthread_mutex_unlock(&g_bary_gs_mu);
+
+    size_t gn = 0; char err[256] = "";
+    uint32_t *gw = vka_spv_make_bary_gs(&vsig, &finfo, &gn, err, sizeof err);
+    if (!gw) { static _Atomic int ne; if (atomic_fetch_add(&ne, 1) < 8) VRED("synthetic barycentric GS not generated: %s", err); return VK_NULL_HANDLE; }
+    VkShaderModuleCreateInfo ci = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = gn * 4, .pCode = gw};
+    VkShaderModule mod = VK_NULL_HANDLE; VkResult r = vk.vkCreateShaderModule(V.dev, &ci, NULL, &mod);
+    free(gw);
+    if (r) { static _Atomic int ne; if (atomic_fetch_add(&ne, 1) < 8) VRED("synthetic barycentric GS vkCreateShaderModule %d", r); return VK_NULL_HANDLE; }
+
+    pthread_mutex_lock(&g_bary_gs_mu);
+    for (vka_bary_gs_ent *e = g_bary_gs_cache; e; e = e->next) {
+        if (!memcmp(&e->vs, &vsig, sizeof vsig) && !memcmp(&e->fs, &finfo, sizeof finfo)) {
+            VkShaderModule have = e->mod; pthread_mutex_unlock(&g_bary_gs_mu);
+            vk.vkDestroyShaderModule(V.dev, mod, NULL); return have;
+        }
+    }
+    vka_bary_gs_ent *ne = calloc(1, sizeof *ne);
+    if (ne) { ne->vs = vsig; ne->fs = finfo; ne->mod = mod; ne->next = g_bary_gs_cache; g_bary_gs_cache = ne; }
+    static uint64_t ngs; uint64_t cnt = ++ngs;
+    pthread_mutex_unlock(&g_bary_gs_mu);
+    if (cnt <= 4 || !(cnt & (cnt - 1)))
+        VLOG("synthetic barycentric GS created (#%llu: vs_out=%#x, fs_in=%#x, pv=%#x, bary=%u/%u)",
+             (unsigned long long)cnt, vsig.out_mask, finfo.in_mask, finfo.pv_mask, finfo.bary_persp, finfo.bary_nopersp);
+    return mod;
+}
+
 // A build's hold on its shaders. The last unpin destroys every module of the shader, g_mu held: no build has a handle of it then, and one that begins pins first
 static void slot_drop(vka_mh *h) { VkShaderModule m = vka_mh_take(h); if (m) vk.vkDestroyShaderModule(V.dev, m, NULL); }
 static void mods_drop(vka_shader *s) {
     for (size_t i = 0; i < sizeof s->mods / sizeof *s->mods; i++) if (s->mods[i]) { vk.vkDestroyShaderModule(V.dev, s->mods[i], NULL); s->mods[i] = VK_NULL_HANDLE; }
+    for (size_t i = 0; i < sizeof s->bary_mods / sizeof *s->bary_mods; i++) if (s->bary_mods[i]) { vk.vkDestroyShaderModule(V.dev, s->bary_mods[i], NULL); s->bary_mods[i] = VK_NULL_HANDLE; }
     if (s->gs_claim) { vk.vkDestroyShaderModule(V.dev, s->gs_claim, NULL); s->gs_claim = VK_NULL_HANDLE; }
     for (int i = 0; i < 2; i++) if (s->frz[i]) { vk.vkDestroyShaderModule(V.dev, s->frz[i], NULL); s->frz[i] = VK_NULL_HANDLE; }
     for (struct vka_vinmod *v = s->vin; v; v = v->next) slot_drop(&v->h);
     for (struct vka_vinmod *v = s->fout; v; v = v->next) slot_drop(&v->h);
+    for (struct vka_vinmod *v = s->bary_fout; v; v = v->next) slot_drop(&v->h);
     for (struct vka_imgmod *v = s->img; v; v = v->next) slot_drop(&v->h);
     for (struct vka_texmod *v = s->tex; v; v = v->next) slot_drop(&v->h);
     for (struct vka_gslink *v = s->gslink; v; v = v->next) slot_drop(&v->h);
@@ -1919,9 +2119,77 @@ static void layer_request(const prog_t *p, const vka_shlib *LY) {
     pthread_mutex_unlock(&g_req_mu);
     vka_lreq_free(r);
 }
-// The cached programs that lacked a shader resolved again (they are asked for again, or take the layer's shaders): vka_draw.c's g_pm follows vka_layer_gen. g_mu held
-static void missing_stale(void) {
-    for (size_t i = 0; i < g_prcap; i++) if (g_pr[i].serial && g_pr[i].serial != ~0ull && (g_pr[i].ps.bad & VKA_BAD_MISSING)) { g_pr[i].serial = ~0ull; memset(&g_pr[i].ps, 0, sizeof g_pr[i].ps); }
+// Phase 3 on-demand live upgrade: check once whether a pixel shader in an older library has flattened LDTRAM inputs ("dm_vertexattr*").
+static int fs_is_old_ldtram(vka_shader *s) {
+    if (!s || !s->e || s->e->stage != DMSH_VK_STAGE_FS || s->lib != &g_lib) return 0;
+    if (vka_pso_bary_skip(s->key)) return 0;
+    pthread_mutex_lock(&g_mu);
+    uint8_t st = s->old_ldtram;
+    pthread_mutex_unlock(&g_mu);
+    if (st) return st == 1;
+    const dmsh_vk_module *m = vka_shlib_module(s->lib, s->e, DMSH_VK_MOD_BASE);
+    size_t nb = 0; char err[128] = "";
+    uint32_t *w = m ? vka_shlib_spirv(s->lib, m, &nb, err, sizeof err) : NULL;
+    int hit = 0;
+    if (w && nb >= 20 && w[0] == 0x07230203u) {
+        size_t nw = nb / 4;
+        for (size_t i = 5; i < nw;) {
+            uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
+            if (!len || i + len > nw) break;
+            if (op == 54) break;   // OpFunction
+            if (op == 5 && len >= 5 && !strncmp((const char *)(w + i + 2), "dm_vertexattr", 13)) { hit = 1; break; }
+            i += len;
+        }
+    }
+    free(w);
+    pthread_mutex_lock(&g_mu);
+    if (!s->old_ldtram) s->old_ldtram = hit ? 1 : 2;
+    st = s->old_ldtram;
+    pthread_mutex_unlock(&g_mu);
+    return st == 1;
+}
+// Request a single stage (used by Phase 3 on-demand upgrade to rebuild only visible LDTRAM pixel shaders without re-translating VS/CS).
+static void layer_request_stage(const prog_t *p, unsigned idx, const vka_shlib *LY) {
+    const char *root = layer_root(); if (!root || idx >= p->nstage || idx >= 6) return;
+    uint32_t size = 0, nctl = 0, ncode = 0; uint8_t md[8];
+    const uint8_t *ctl = nvn_prog_ctl(p, idx, &size);
+    if (!ctl || !prog_key(p, idx, md)) return;
+    uint64_t key = vka_shlib_key(md);
+    if (LY && vka_shlib_find(LY, key)) return;
+    pthread_mutex_lock(&g_req_mu);
+    if (vka_keyset_has(&g_req, key)) { pthread_mutex_unlock(&g_req_mu); return; }
+    if (g_req.n >= VKA_KEYSET_CAP) {
+        char f[1200]; snprintf(f, sizeof f, "%s/req/%016llx.ctl", root, (unsigned long long)key);
+        if (!access(f, F_OK)) { pthread_mutex_unlock(&g_req_mu); return; }
+    }
+    vka_lreq *r = calloc(1, sizeof *r);
+    if (r) {
+        nvn_ctl_lens(ctl, &nctl, &ncode);
+        if (p->sd[idx].data && ncode && ncode < (1u << 24)) {
+            void *code = malloc(ncode);
+            if (code && mem_read(p->sd[idx].data, code, ncode)) vka_lreq_add(r, key, ctl, size, code, ncode);
+            free(code);
+        }
+        if (r->ns && vka_lrq_push(&g_lrq, root, r)) {
+            vka_keyset_add(&g_req, key);
+            r = NULL;
+            static _Atomic uint64_t nreq; uint64_t n = atomic_fetch_add(&nreq, 1) + 1;
+            if (n <= 4 || !(n & (n - 1)))
+                VLOG("shader layer: requested Phase 3 LDTRAM upgrade for pixel shader %016llx (%llu shaders queued)", (unsigned long long)key, (unsigned long long)n);
+        } else if (r->ns) atomic_store(&g_req_refused, 1);
+    }
+    pthread_mutex_unlock(&g_req_mu);
+    vka_lreq_free(r);
+}
+// The cached programs that lacked a shader (or await a Phase 3 live layer FS upgrade) resolved again: vka_draw.c's g_pm follows vka_layer_gen. g_mu held
+static void missing_stale(const vka_shlib *LY) {
+    for (size_t i = 0; i < g_prcap; i++) {
+        if (!g_pr[i].serial || g_pr[i].serial == ~0ull) continue;
+        int evict = (g_pr[i].ps.bad & VKA_BAD_MISSING) != 0;
+        if (!evict && g_bary_layer_upgrade && LY && g_pr[i].ps.sh[1] && g_pr[i].ps.sh[1]->old_ldtram == 1 && !vka_shader_from_layer(g_pr[i].ps.sh[1]) && vka_shlib_find(LY, g_pr[i].ps.sh[1]->key))
+            evict = 1;
+        if (evict) { g_pr[i].serial = ~0ull; memset(&g_pr[i].ps, 0, sizeof g_pr[i].ps); }
+    }
     atomic_fetch_add(&g_layer_gen, 1);
 }
 // A layer file that changed, mapped as a new layer; the programs whose draws were skipped for a missing shader are resolved again. g_mu held (or lib_load's first call).
@@ -1943,7 +2211,7 @@ static void layer_map(const char *root) {
         unsigned cnt = n->h->entry_count;
         if (!vka_ly_set(&g_ly, n)) { VRED("shader layer %s not used: out of memory", path); vka_shlib_close(n); free(n); return; }
         g_layer_n = cnt;
-        missing_stale();
+        missing_stale(n);
         pthread_mutex_lock(&g_ly.mu); unsigned live = g_ly.live; unsigned long long dropped = g_ly.dropped; pthread_mutex_unlock(&g_ly.mu);
         VLOGQ(shader, "shader layer %s: %u shaders (the draws and dispatches that lacked a shader are resolved again; %u layer mapping%s, %llu replaced ones unmapped)", path, g_layer_n,
              live, live == 1 ? "" : "s", dropped);
@@ -1959,7 +2227,7 @@ static void req_retry(time_t now) {
         if (!g_req_retry_at) g_req_retry_at = now + g_req_wait;
         else if (now >= g_req_retry_at) { atomic_store(&g_req_failed, 0); g_req_retry_at = 0; want = 1; if (g_req_wait < 64) g_req_wait *= 2; }
     }
-    if (want) missing_stale();
+    if (want) missing_stale(NULL);
 }
 // Once a second (the present path)
 void vka_layer_poll(void) {
@@ -2000,6 +2268,7 @@ int vka_prog_shaders(const prog_t *p, vka_progsh *out) {
     // A library kept through a known transition is played as this version's: no stage is asked of the layer (the launcher does not verify it either, ShaderLibs.keptVerifies)
     vka_lyh *LH = vka_ly_get(&g_ly); const vka_shlib *LY = LH ? LH->obj : NULL; int ly = g_kept == VKA_KEPT_SAMPLED && (LY || layer_root()) ? 1 : 0, missing = 0, lacks = 0;
     for (unsigned i = 0; i < p->nstage && i < 6; i++) { uint8_t md[8]; if (prog_key(p, i, md) && !main_find(vka_shlib_key(md))) ly = lacks = 1; }
+    unsigned bary_fs_idx = 6;
     for (unsigned i = 0; i < p->nstage && i < 6; i++) {   // (a program has at most 6 shaders: hle_nvn.c nvnProgramSetShaders)
         uint8_t md[8];
         if (!prog_key(p, i, md)) continue;
@@ -2010,6 +2279,16 @@ int vka_prog_shaders(const prog_t *p, vka_progsh *out) {
             int same = mk && vka_shlib_entry_hash(LY, en) == vka_shlib_entry_hash(&g_lib, mk);
             if (!vka_kept_layer_wins(g_kept, 0, mk != NULL, same)) en = NULL;
             else { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VLOGQ(shader, "shader %016llx: the layer's entry differs from the kept library's and takes its place (its pipelines are made anew)", (unsigned long long)key); }
+        }
+        // Phase 3 on-demand live upgrade: prefer a newer-chain FS already built in the live layer over the older flattened library entry.
+        if (!en && g_bary_layer_upgrade && LY) {
+            const dmsh_vk_entry *ly_en = vka_shlib_find(LY, key);
+            if (ly_en && ly_en->stage == DMSH_VK_STAGE_FS) {
+                en = ly_en; L = LY;
+                static _Atomic uint64_t nswap; uint64_t n = atomic_fetch_add(&nswap, 1) + 1;
+                if (n <= 4 || !(n & (n - 1)))
+                    VLOG("shader %016llx: upgraded to Phase 3 live layer entry (%llu LDTRAM shaders active)", (unsigned long long)key, (unsigned long long)n);
+            }
         }
         if (!en) { en = main_find(key); L = &g_lib; }
         if (!en) {
@@ -2042,11 +2321,13 @@ int vka_prog_shaders(const prog_t *p, vka_progsh *out) {
         if (st < 0) { out->bad |= VKA_BAD_MISSING; continue; }   // (vka_shlib_open refuses a stage past DMSH_VK_STAGE_MS)
         if (out->sh[st]) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VRED("program serial %llu has two %s shaders (%016llx, %016llx): the second is used", (unsigned long long)p->serial, stage_name(en->stage), (unsigned long long)out->sh[st]->key, (unsigned long long)key); }
         out->sh[st] = L == LY ? layer_make(LY, key) : vka_shader_make(L, key);
+        if (st == 1 && L == &g_lib) bary_fs_idx = i;
         if (!out->sh[st]) out->bad |= 1u << st;
     }
     // Once for the program, when it lacks a shader or takes one from the layer: the stages the layer lacks and its pairs (a vertex shader of the layer is padded for the
     // pixel shaders it is paired with, so a new pairing of shaders asked for before is recorded too)
     if (missing || ly) layer_request(p, LY);
+    else if (g_bary_layer_upgrade && bary_fs_idx < 6 && out->sh[1] && fs_is_old_ldtram(out->sh[1])) layer_request_stage(p, bary_fs_idx, LY);
     vka_ly_put(&g_ly, LH);
     vka_prog_put(p->serial, out);
     return 1;

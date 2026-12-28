@@ -154,6 +154,8 @@ void mtl_set_frame(uint64_t f) {
           vka_gbar_stats(pb, sizeof pb, n); if (pb[0]) VLOGQ(perf, "%s", pb);
           oq_stats(pb, sizeof pb, n); if (pb[0]) VLOGQ(perf, "%s", pb);
           rc_stats(pb, sizeof pb, n); if (pb[0]) VLOGQ(perf, "%s", pb);
+          { void vka_rp_area_stats(char *b, size_t n, double frames); vka_rp_area_stats(pb, sizeof pb, n); if (pb[0]) VLOGQ(perf, "%s", pb); }
+          { void vka_vrs_stats(char *b, size_t n, double frames); vka_vrs_stats(pb, sizeof pb, n); if (pb[0]) VLOGQ(perf, "%s", pb); }
           { char rb[1400]; vka_rs_stats(rb, sizeof rb, n); if (rb[0]) VLOG("%s", rb); }   // PEANUTS (350): DM_RES_SCALE (vka_resscale.inc)
           { void vka_drv_memo_stats(char *b, size_t n); vka_drv_memo_stats(pb, sizeof pb); if (pb[0]) VLOGQ(perf, "%s", pb); }
           vka_memu_stats(pb, sizeof pb); if (pb[0]) VLOGQ(perf, "%s", pb);
@@ -1825,7 +1827,13 @@ static void copy_bt(const p_copy_b2t *c, int to_tex) {
         if (!vka_scratch(wb * rows * (size_t)nz, al * 16, &s)) return;
         for (int z = 0; z < nz; z++) for (size_t y = 0; y < rows; y++) memcpy(s.ptr + (z * rows + y) * wb, k->data + z * ki + y * kr, wb);
         b = s.buf; o = s.off; row = wb; img = wb * rows;
-    } else if (!vka_addr(c->src, span, &b, &o, NULL)) { static _Atomic int nr; if (atomic_fetch_add(&nr, 1) < 8) VRED("%s at %#llx (%llu bytes) is not in placed guest RAM", to_tex ? "buffer → texture copy source" : "texture → buffer copy destination", (unsigned long long)c->src, (unsigned long long)span); return; }
+    } else if (!vka_addr(c->src, span, &b, &o, NULL)) {
+        const char *why = to_tex ? "a buffer → texture copy's source" : "a texture → buffer copy's destination";
+        if (span) mtl_pool_need((const void *)(uintptr_t)c->src, span, why);
+        if (!span || !vka_addr(c->src, span, &b, &o, NULL)) {
+            static _Atomic int nr; if (atomic_fetch_add(&nr, 1) < 8) VRED("%s at %#llx (%llu bytes) is not in placed guest RAM", why, (unsigned long long)c->src, (unsigned long long)span); return;
+        }
+    }
     int bounce = o % al != 0 || (img % row) != 0;   // Vulkan wants block-aligned offsets and layers a whole number of rows apart
     if (bounce) {
         size_t wb = (size_t)((c->r.width + f->bw - 1) / f->bw) * f->bpb;

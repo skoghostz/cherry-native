@@ -10,6 +10,7 @@ int nvn_dirty_tracked(const void *addr, size_t len);
 void nvn_dirty_protect(const void *addr, size_t len);              // Set the covered pages read-only
 void nvn_dirty_hold(const void *addr, size_t len);                 // Unprotect (and stamp) every protected page of [addr, addr+len) and protect nothing more until nvn_dirty_unhold
 void nvn_dirty_unhold(void);                                      // (a placement swapping those pages, vka_mem.c place: the tracker's protections must not change under it)
+void nvn_dirty_mark_written(const void *addr, size_t len);         // Unprotect protected pages and unconditionally stamp all pages of [addr, addr+len) (GPU writes into sparse pool storage)
 #if defined(__ANDROID__)
 int nvn_dirty_give_hold(const void *addr, size_t len);             // One worker: hold only the range if it is untracked
 void nvn_dirty_give_unhold(int untracked);

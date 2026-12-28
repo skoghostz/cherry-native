@@ -975,9 +975,12 @@ static vka_img *img_create_(const tex_t *t, const vka_fmt *f, uint32_t base, int
     if (base >= im->levels || is3d) base = 0;
     im->base = base; im->levels -= base; im->w = im->w >> base ? im->w >> base : 1; im->h = im->h >> base ? im->h >> base : 1;
     im->aspect = aspect_of(f->kind);
-    if (!res && !is3d && vklr_half_map(VKA_ENV("DM_VK_RAM_SAVER", 0), g_imkind && im->aspect == VK_IMAGE_ASPECT_DEPTH_BIT, im->w, im->h, im->levels, im->layers, im->samples)) {
+    int hs = VKA_ENV("DM_VK_HALF_SHADOW", 1);
+    if (!res && !is3d && hs > 0 &&
+        (vklr_half_map(VKA_ENV("DM_VK_RAM_SAVER", 0), g_imkind && im->aspect == VK_IMAGE_ASPECT_DEPTH_BIT, im->w, im->h, im->levels, im->layers, im->samples) ||
+         (hs >= 2 && g_imkind && im->aspect == VK_IMAGE_ASPECT_DEPTH_BIT && im->w >= 2048 && im->h >= 2048 && !(im->w & 1) && !(im->h & 1) && im->levels == 1 && im->layers == 1 && im->samples == 1))) {
         im->half = 1; im->w /= 2; im->h /= 2;
-        VLOGQ(tex, "texture serial %llu: a %ux%u shadow map at half size (RAM saver Strong)", (unsigned long long)im->serial, d->width, d->height);
+        VLOGQ(tex, "texture serial %llu: a %ux%u shadow map at half size (DM_VK_HALF_SHADOW=%d)", (unsigned long long)im->serial, d->width, d->height, hs);
     }
     VkFormatFeatureFlags ff = feats(f->vk);
     VkImageUsageFlags u = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
@@ -1286,7 +1289,7 @@ static void gw_add(int kind, uint64_t dst, uint64_t n, uint64_t src, uint32_t va
     if (kind != GW_UPDATE && (V.ub_join || V.ub_shadows)) atomic_fetch_add_explicit(&g_ub_write_epoch, 1, memory_order_release);
     if (g_ngw == g_gwcap) { g_gwcap = g_gwcap ? 2 * g_gwcap : 256; g_gw = realloc(g_gw, (size_t)g_gwcap * sizeof *g_gw); }
     if (kind == GW_OPAQUE)   // the same range again in this submission (a storage buffer bound by draw after draw): one entry, at the newest place
-        for (int i = g_ngw - 1; i >= 0 && i >= g_ngw - 16 && !g_gw[i].fence; i--) {
+        for (int i = g_ngw - 1; i >= 0 && i >= g_ngw - 64 && !g_gw[i].fence; i--) {
             if (g_gw[i].kind == GW_COPY) break;   // the copy may need the earlier store at its original position
             if (g_gw[i].kind != GW_OPAQUE || g_gw[i].lo != dst || g_gw[i].hi != dst + n) continue;
             gw_t w = g_gw[i]; memmove(&g_gw[i], &g_gw[i + 1], (size_t)(g_ngw - 1 - i) * sizeof *g_gw); w.seq = g_gwseq++; g_gw[g_ngw - 1] = w; pthread_mutex_unlock(&g_tmu); return; }
@@ -1507,20 +1510,24 @@ static void watch_scan(VkCommandBuffer cb) {   // caller holds g_tmu and nvn_poo
 // pool's address, or into a physical pool's own) is marked on the dirty tracker's pages of the physical memory, as a CPU write there would be: the textures over it then see it
 // at their next check (nvn_sparse_since) and upload the parts it changed. The re-upload of textures after a GPU write leaves sparse pools out (GW_TAKES: their storage is read
 // through the page table), so Resident Evil 4's textures, whose levels it streams in by GPU copies into their storage, kept what their pages held before, and drew dark or as noise
-uint64_t nvn_sparse_run(uint64_t a, uint64_t n, uint64_t *physical); int vka_mem_in_phys(uint64_t lo, uint64_t hi);
+uint64_t nvn_sparse_run(uint64_t a, uint64_t n, uint64_t *physical); uint64_t nvn_sparse_next(uint64_t a, uint64_t hi);
+uint64_t nvn_sparse_tex_run(uint64_t a, uint64_t n, uint64_t *physical); uint64_t nvn_sparse_tex_next(uint64_t a, uint64_t hi);
+int vka_mem_in_phys(uint64_t lo, uint64_t hi);
 static uint64_t g_spgw_n, g_spgw_b;
-static void sp_gpu_landed(uint64_t lo, uint64_t hi) {
+static void sp_gpu_landed(uint64_t lo, uint64_t hi, int tex_only) {
     static int on = -1; if (on < 0) on = VKA_ENV("DM_VK_SPARSE_GW", 1);
     if (!on || hi <= lo) return;
-    uint64_t ph = 0;
-    if (nvn_sparse_run(lo, 1, &ph) || nvn_sparse_run((lo | 4095) + 1 < hi ? (lo | 4095) + 1 : lo, 1, &ph)) {   // the virtual pool's address: each run of physical memory behind it
+    uint64_t ph = 0, marked = 0;
+    if (nvn_sparse_run(lo, 1, &ph) || nvn_sparse_any(NULL, lo, hi - lo)) {   // the virtual pool's address: each run of physical memory behind it
         for (uint64_t pos = lo; pos < hi;) {
-            uint64_t k = nvn_sparse_run(pos, hi - pos, &ph);
-            if (!k) { pos = (pos + 4096) & ~4095ull; continue; }
-            nvn_dirty_hold((const void *)(uintptr_t)ph, (size_t)k); nvn_dirty_unhold();
-            g_spgw_b += k; pos += k;
+            uint64_t k = tex_only ? nvn_sparse_tex_run(pos, hi - pos, &ph) : nvn_sparse_run(pos, hi - pos, &ph);
+            if (!k) { uint64_t nx = tex_only ? nvn_sparse_tex_next(pos, hi) : nvn_sparse_next(pos, hi); if (nx <= pos) break; pos = nx; continue; }
+            nvn_dirty_mark_written((const void *)(uintptr_t)ph, (size_t)k);
+            marked += k; pos += k;
         }
-    } else if (vka_mem_in_phys(lo, hi)) { nvn_dirty_hold((const void *)(uintptr_t)lo, (size_t)(hi - lo)); nvn_dirty_unhold(); g_spgw_b += hi - lo; }
+        if (!marked) return;
+        g_spgw_b += marked;
+    } else if (vka_mem_in_phys(lo, hi)) { nvn_dirty_mark_written((const void *)(uintptr_t)lo, (size_t)(hi - lo)); g_spgw_b += hi - lo; }
     else return;
     if (g_spgw_n++ < 4 || !(g_spgw_n & (g_spgw_n - 1))) VLOG("sparse textures: %llu GPU writes into memory behind sparse pools marked for their textures (%.1f MiB)", (unsigned long long)g_spgw_n, g_spgw_b / 1048576.0);
 }
@@ -1715,12 +1722,8 @@ static uint8_t *unmapped_content(const tex_t *t) {
                                                               (unsigned long long)u, (unsigned long long)((t->L.size + 4095) >> 12), (const void *)t->mem);
     return c;
 }
-static uint64_t ft_hash(uintptr_t lo, uintptr_t hi) {
-    const uint8_t *p = (const uint8_t *)lo; size_t n = hi - lo, i = 0; uint64_t h = 0x9e3779b97f4a7c15ull ^ n, w;
-    for (; i + 8 <= n; i += 8) { memcpy(&w, p + i, 8); h ^= w * 0x87c37b91114253d5ull; h = ((h << 31) | (h >> 33)) * 0x4cf5ad432745937full; }
-    for (; i < n; i++) h = (h ^ p[i]) * 0x100000001b3ull;
-    return h ^ (h >> 29);
-}
+#include "../nvn/nvn_ft_hash.h"
+static uint64_t ft_hash(uintptr_t lo, uintptr_t hi) { return nvn_ft_hash((const uint8_t *)lo, hi - lo); }
 static void img_edges_take(vka_img *im) {
     if (!im) return;
     im->edged = 0; im->edge_skipped = 0;
@@ -2232,9 +2235,15 @@ static int img_rebase(vka_img *im, uint32_t base, VkCommandBuffer cb) {
                               im->d.format, ob, ol, im->base, im->levels, obytes / 1048576.0, im->bytes / 1048576.0, nid);
     return 1;
 }
+static uint32_t soft_sparse_floor(const nvn_texdesc *d, const vka_fmt *f, const uint8_t *mem);
+static void soft_note(vka_img *im, const tex_t *t);
 // A sparse texture whose pages or mappings changed: its finest mapped level moved finer, or two or more levels coarser, → made again; else the changed parts uploaded
 static void sparse_refresh(vka_img *im, VkCommandBuffer cb) {
-    uint32_t vmin, b = sparse_base(im->vpool, im->mem, &im->d, &im->L, &vmin);
+    uint32_t vmin, b_raw = sparse_base(im->vpool, im->mem, &im->d, &im->L, &vmin), b = b_raw;
+    if (!im->gpu_owned && im->mode == ST_SPARSE) {
+        uint32_t sf = soft_sparse_floor(&im->d, &im->f, im->mem);
+        if (sf > b) { b = sf; if (vmin < b) vmin = b; }
+    }
     if (b < im->bfloor && vks_va_free() < im->bneed) b = im->bfloor;   // (levels left out for the sparse address space; tried again once what the finer level asked for is free: a
                                                                           // rebase counts the old image's address space until it goes, vka_after, and a finer start must fit beside the current image)
     if (im->dcap && !im->rs) { uint32_t bd = dense_floor(&im->d, &im->L, b); if (bd > b) b = bd; }   // (a dense image under DM_VK_SPARSE_DENSE_MB: no rebase to a start the cap moves back)
@@ -2250,8 +2259,12 @@ static void sparse_refresh(vka_img *im, VkCommandBuffer cb) {
         if (made) upload_sparse(im, ucb ? ucb : cb, 1);
         g_sp_keep = 0;
         if (ucb) vka_up_end();
-        if (made) return;
+        if (made) {
+            if (b > b_raw && !im->soft) { tex_t tmp = {0}; tmp.serial = im->serial; tmp.d = im->d; tmp.L = im->L; soft_note(im, &tmp); }
+            return;
+        }
     }
+    if (b > b_raw && !im->soft) { tex_t tmp = {0}; tmp.serial = im->serial; tmp.d = im->d; tmp.L = im->L; soft_note(im, &tmp); }
     upload_sparse(im, cb, 0);
 }
 // ---------- Large images (diagnostic, DM_VK_BIGIMG_MB) ----------
@@ -2531,12 +2544,23 @@ static int soft_want(const tex_t *t, const vka_fmt *f, int mode) {   // caller h
                     (d->flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET)) != 0};
     return f->kind < 3 && vksoft_candidate(&c) && !vksoft_has(&g_soft_hard, (uint64_t)(uintptr_t)t->mem) && soft_on();
 }
+static uint32_t soft_sparse_floor(const nvn_texdesc *d, const vka_fmt *f, const uint8_t *mem) {
+    if (!d || !f || f->kind >= 3 || f->bw < 2 || d->samples > 1 || d->levels < 3) return 0;
+    if (d->target != NVN_TEXTURE_TARGET_2D && d->target != NVN_TEXTURE_TARGET_2D_ARRAY) return 0;
+    if (d->flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET | NVN_TEXTURE_FLAGS_IMAGE)) return 0;
+    uint32_t lo = d->width < d->height ? d->width : d->height, hi = d->width < d->height ? d->height : d->width;
+    uint32_t lv = soft_levels(d->levels);
+    uint32_t min_hi = lv >= 3 ? 128 : lv >= 2 ? 512 : 2048;
+    uint32_t min_lo = lv >= 3 ? 64 : lv >= 2 ? 256 : 1024;
+    if (hi < min_hi || lo < min_lo || (mem && vksoft_has(&g_soft_hard, (uint64_t)(uintptr_t)mem)) || !soft_on()) return 0;
+    return lv;
+}
 static void soft_line(char *b, size_t n) {   // caller holds g_tmu
     snprintf(b, n, "soft textures: %llu now without their finest level, %.1f MiB of storage left out of their images (%llu made, %llu made whole again: the game copied from them)",
              (unsigned long long)g_soft_n, g_soft_bytes / 1048576.0, (unsigned long long)g_soft_made, (unsigned long long)g_soft_whole);
 }
 static void soft_note(vka_img *im, const tex_t *t) {   // a new soft image (caller holds g_tmu)
-    if (!im->base) return;   // (img_create_ starts it at 0 when it could not; DM_VK_TEX_SOFT_LEVELS may start it at 2 or 3)
+    if (!im->base || im->soft) return;   // (img_create_ starts it at 0 when it could not; DM_VK_TEX_SOFT_LEVELS may start it at 2 or 3)
     im->soft = 1; im->soft_saved = vksoft_saved(nvn_tex_level_offset(&t->d, im->base ? im->base : 1), im->layers);
     g_soft_n++; g_soft_bytes += im->soft_saved; g_soft_made++;
     if (g_soft_made <= 4) VLOGQ(tex, "soft texture serial %llu %ux%u layers %u levels %u format %#x: an image of its levels %u-%u (%.1f MiB of storage left out)", (unsigned long long)t->serial,
@@ -2595,10 +2619,12 @@ static int img_kind(const vka_img *im) {
 }
 // Whether the prune would skip this image for the working set, with the switches in force: what makes IR_WS (vktl_skip_ws, the same predicate the prune loop calls)
 static int ws_kept(uint64_t cur, uint64_t last) { vktl_cfg c = img_cfg(); return vktl_skip_ws(&c, g_img_pinned > 0, cur, last); }
-// DM_VK_IMG_GPU_REDRAWN (live, default 1): only GPU-written images the game draws again before reading may go under pressure (vktl_gpu_redrawn); 0 = any, as before 2026-12-07
+// DM_VK_IMG_GPU_REDRAWN (live, default 1): only GPU-written images the game draws again before reading may go under pressure (vktl_gpu_redrawn);
+// 0 = large (>= 512 KiB) GPU-written images may go under pressure, while small (< 512 KiB) baked LUTs / reflection probes stay protected so they are not sampled empty
 // A level child is drawn through its parent (img_written_locked writes the parent's frames): the parent's writes, the child's own reads
 static int gpu_redrawn(const vka_img *im) { const vka_img *w = im->par ? im->par : im;
-    return !VKA_ENV("DM_VK_IMG_GPU_REDRAWN", 1) || vktl_gpu_redrawn(im->last_frame, w->wr_frame, w->wr_prev, VKTL_KEEP_FRAMES); }
+    int m = VKA_ENV("DM_VK_IMG_GPU_REDRAWN", 1);
+    return (!m && w->bytes >= (512u << 10)) || vktl_gpu_redrawn(im->last_frame, w->wr_frame, w->wr_prev, VKTL_KEEP_FRAMES); }
 static int gpu_allowed(const vka_img *im) {
     return g_psi_shrink || (g_img_load.on && vktl_load_gpu(&g_img_load, im->wr_run, VKA_ENV("DM_VK_IMG_LOAD_GPU", 0),
                                                           atomic_load_explicit(&im->gpu_history, memory_order_relaxed)));
@@ -2675,6 +2701,11 @@ void vka_tex_kind_log(void) {
 static int soft_harden(vka_img *im, VkCommandBuffer cb, const char *why) {
     if (!im->soft) return 1;
     vksoft_add(&g_soft_hard, (uint64_t)(uintptr_t)im->mem);   // (textures made over this storage from now on are whole)
+    if (im->vtrack) {
+        im->soft = 0; g_soft_n--; g_soft_bytes -= im->soft_saved; g_soft_whole++;
+        if (cb) sparse_refresh(im, cb);
+        return 1;
+    }
     if (img_pool_dead(im)) { static _Atomic int k; if (atomic_fetch_add(&k, 1) < 4) VRED("soft texture serial %llu %ux%u format %#x: %s, but its pool was finalized: its finest level cannot be read again (that copy of it is skipped)",
                                                                                    (unsigned long long)im->serial, im->d.width, im->d.height, im->d.format, why); return 0; }
     tex_t t = {0}; t.serial = im->serial; t.mem = (uint8_t *)im->mem; t.d = im->d; t.L = im->L;
@@ -2704,7 +2735,7 @@ static int soft_harden(vka_img *im, VkCommandBuffer cb, const char *why) {
     return 1;
 }
 void vka_tex_soft_copy(vka_img *im, int dst_level, VkCommandBuffer cb) {
-    if (!im || !im->soft || dst_level > 0) return;   // (soft changes on the recording thread only; a copy into level 1 or coarser goes into the image's levels: vka_img_lv)
+    if (!im || !im->soft || (dst_level >= 0 && (uint32_t)dst_level >= im->base)) return;   // (soft changes on the recording thread only; a copy into level >= base goes into the image's levels: vka_img_lv)
     if (!vka_up_on() && cb && cb == vka_rp_cb() && vka_rp_is_open()) vka_rp_end();   // (no upload batch: the upload goes into cb, outside a pass)
     nvn_pool_use(1); pthread_mutex_lock(&g_tmu);   // (the upload reads guest storage: no pool is finalized under it; taken before g_tmu, as vka_tex_prepare does)
     soft_harden(im, cb, dst_level < 0 ? "the game copies from it" : "the game copies into its finest level");
@@ -3019,6 +3050,22 @@ static void img_saver_log(int requested) {   // caller holds g_tmu
          g_img_saver.cap / (double)VKTL_MIB, g_img_lim < g_img_base_lim ? "yes" : "no",
          g_img_saver.slack / (double)VKTL_MIB, g_img_saver.drain_freed / (double)VKTL_MIB, (unsigned long long)g_img_saver.evicted, g_img_saver.evicted_bytes / (double)VKTL_MIB,
          (unsigned long long)g_img_saver.remade, g_img_saver.remade_bytes / (double)VKTL_MIB, VKTL_SHIELD_WINDOW, g_img_saver.placed / (double)VKTL_MIB);
+    {
+        uint64_t vka_mem_lazy_bytes_nolock(void);
+        void vka_mem_place_why(uint64_t out[5]);
+        void nvn_sparse_place_stats(uint64_t *, uint64_t *, uint64_t *, uint64_t *, uint64_t *, uint64_t *, uint64_t *, uint64_t *, uint64_t *);
+        uint64_t sp_pl = 0, sc_n = 0, sc_b = 0, tx_n = 0, tx_b = 0, oa_n = 0, oa_b = 0, ob_n = 0, ob_b = 0, pw[5] = {0};
+        nvn_sparse_place_stats(&sp_pl, &sc_n, &sc_b, &tx_n, &tx_b, &oa_n, &oa_b, &ob_n, &ob_b);
+        vka_mem_place_why(pw);
+        char sb[300]; soft_line(sb, sizeof sb);
+        VLOG("RAM saver detail: placed %.1f MiB (spbuf %.1f, vwin %.1f, buf %.1f, gmem %.1f, other %.1f), lazy %.1f MiB, fileback %.1f MiB; sparse map placed %.1f MiB, skipped sc>=0x120 %llu (%.1f MiB), tex %llu (%.1f MiB); sparse tex init OrderA %llu (%.1f MiB) / OrderB %llu (%.1f MiB); %s",
+             vka_mem_placed_nolock() / (double)VKTL_MIB, pw[0] / (double)VKTL_MIB, pw[1] / (double)VKTL_MIB, pw[2] / (double)VKTL_MIB, pw[3] / (double)VKTL_MIB, pw[4] / (double)VKTL_MIB,
+             vka_mem_lazy_bytes_nolock() / (double)VKTL_MIB, vka_fileback_bytes() / (double)VKTL_MIB,
+             sp_pl / (double)VKTL_MIB, (unsigned long long)sc_n, sc_b / (double)VKTL_MIB, (unsigned long long)tx_n, tx_b / (double)VKTL_MIB,
+             (unsigned long long)oa_n, oa_b / (double)VKTL_MIB, (unsigned long long)ob_n, ob_b / (double)VKTL_MIB, sb);
+        static _Atomic int kind_dumped;
+        if (g_img_saver.cache >= 512 * VKTL_MIB && !atomic_exchange(&kind_dumped, 1)) atomic_store(&g_kind_due, 1);
+    }
 }
 static void img_limit_update(uint64_t cur_frame, vktl_cfg cfg);
 void vka_tex_cache_stats(char *b, size_t n) {   // the `ctl stats` line's texture-cache state (vka_ctl.c): the same numbers as img_diag, plus the counters since start
@@ -3158,13 +3205,16 @@ static void img_limit_update(uint64_t cur_frame, vktl_cfg cfg) {   // caller hol
         in.process_total = vktl_saver_total(cpu_bytes, vktl_sub(gpu_bytes, own), gpu_source != NULL, in.cache_allocated - own);
         g_img_saver.budget = in.saver_budget;
         g_img_saver.gpu = in.process_total - cpu_bytes;
-        g_img_saver.placed = vktl_saver_total_placed(0, vka_mem_placed_nolock(), VKA_ENV("DM_VK_RAM_BUDGET_PLACED", 1) != 0);
+        const char *rbp_env = getenv("DM_VK_RAM_BUDGET_PLACED");
+        int add_placed = rbp_env && *rbp_env ? VKA_ENV("DM_VK_RAM_BUDGET_PLACED", 1) != 0
+                                             : !(gpu_source && !strcmp(gpu_source, "VK_EXT_memory_budget"));
+        g_img_saver.placed = vktl_saver_total_placed(0, vka_mem_placed_nolock(), add_placed);
         in.process_total = vktl_saver_total_placed(in.process_total, g_img_saver.placed, 1);
         g_img_saver.gpu_source = gpu_source ? gpu_source : "cache allocation estimate";
         g_img_saver.cache = in.cache_allocated;
         g_img_saver.cap = vktl_saver_cap(&in);
         lim = vktl_saver_limit(lim, vktl_saver_live_limit(g_img_saver.cap, g_img_saver.slack, g_img_saver.keep));
-        if (!source_logged) { source_logged = 1; VLOG("RAM saver GPU memory source: %s", g_img_saver.gpu_source); }
+        if (!source_logged) { source_logged = 1; VLOG("RAM saver GPU memory source: %s (placed pools %s)", g_img_saver.gpu_source, add_placed ? "added separately" : "already included in GPU budget"); }
     } else { g_img_saver.cap = 0; saver_log_ns = 0; }
     // The state vktl_pressure_limit gives RAM back in, and so the one vktl_evictable may take a GPU-written image in: the policy's own shrink mark, not a literal. With the
     // pressure term off there is no such state, so the gate stays shut, as the build before this rule had it
@@ -4099,6 +4149,9 @@ vka_img *vka_tex_get(const tex_t *t, VkCommandBuffer cb) {
             mode = first_mode(t, &f, cpuw_take(t->serial, 0));
             if (touch_active()) touch_faults(0);
             t_scanned = now_ns();
+            uint32_t sp_sf = mode == ST_SPARSE ? soft_sparse_floor(&t->d, &f, t->mem) : 0;
+            int sp_soft = 0;
+            if (sp_sf > base) { base = sp_sf; if (vmin < base) vmin = base; sp_soft = 1; }
             soft = !base && soft_want(t, &f, mode);
             if (mode == ST_TRACK || mode == ST_FILL) src_willneed(t, nvn_tex_level_offset(&t->d, soft ? soft_levels(d_levels_of(t)) : base));   // (GPU content, ST_ZERO, reads none of
             // it; the image's creation below runs while it is read)
@@ -4106,7 +4159,7 @@ vka_img *vka_tex_get(const tex_t *t, VkCommandBuffer cb) {
             g_imkind = mode == ST_ZERO;
             im = img_create(t, &f, soft ? soft_levels(d_levels_of(t)) : base);
             g_zwant = 0; g_imkind = 0;
-            if (im && soft) soft_note(im, t);   // (a soft texture: from level 1, "Soft textures" above)
+            if (im && (soft || sp_soft)) soft_note(im, t);   // (a soft texture: from level 1+, "Soft textures" above)
             if (im && g_img_saver.cap && vktl_gone_take(g_saver_gone, vktl_gone_key(t->mem, t->d.width, t->d.height, t->d.format), vka_frame(), VKTL_SHIELD_WINDOW)) {
                 im->saver_recurs = 1; g_img_saver.remade++; g_img_saver.remade_bytes += im->bytes;   // (back soon after the saver took it)
             }
@@ -6640,6 +6693,7 @@ void vka_tex_prepare(VkCommandBuffer cb) {
                 qsort(by, (size_t)nby, sizeof *by, img_by_mem);
             }
         }
+        uint64_t sp_seen[16][2]; int nsp_seen = 0;
         for (int i = 0; i < g_ngw; i++) {
             gw_t *w = &g_gw[i];
             if (!w->fence || w->fence > done) { g_gw[k++] = *w; continue; }
@@ -6647,7 +6701,15 @@ void vka_tex_prepare(VkCommandBuffer cb) {
             if (VKA_MALI_ON && !w->back) vka_mali_from_gpu(w->lo, w->hi - w->lo);   // (shadow buffers: the GPU's bytes reach guest memory before the images over it read it)
 #endif
             if (diag) rc_writes(w->lo, w->hi, w->seq);
-            sp_gpu_landed(w->lo, w->hi);
+            int nvn_sparse_has_tex(uint64_t a, uint64_t n);
+            if (w->kind != GW_OPAQUE || nvn_sparse_has_tex(w->lo, w->hi - w->lo)) {
+                int dup_sp = 0;
+                for (int s = 0; s < nsp_seen; s++) if (sp_seen[s][0] == w->lo && sp_seen[s][1] == w->hi) { dup_sp = 1; break; }
+                if (!dup_sp) {
+                    if (nsp_seen < 16) { sp_seen[nsp_seen][0] = w->lo; sp_seen[nsp_seen][1] = w->hi; nsp_seen++; }
+                    sp_gpu_landed(w->lo, w->hi, w->kind == GW_OPAQUE);
+                }
+            }
             int lo = 0, hi = nby;   // the first image starting at or after the write's end
             while (lo < hi) { int m = (lo + hi) / 2; if ((uint64_t)(uintptr_t)by[m]->mem < w->hi) lo = m + 1; else hi = m; }
             for (int j = lo - 1; j >= 0 && (uint64_t)(uintptr_t)by[j]->mem + maxsz > w->lo; j--) {

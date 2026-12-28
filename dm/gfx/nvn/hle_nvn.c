@@ -582,7 +582,8 @@ static inline void shp_bind(int k, uint64_t a, uint64_t n) {
     if (!a) return;
     if (__builtin_expect(atomic_load_explicit(&g_shp_n, memory_order_relaxed) != 0, 0)) shp_bind_slow(k, a, n);
 #ifdef __ANDROID__
-    if ((k == SHK_SSBO || k == SHK_IND || ((k == SHK_COPY || k == SHK_CLEAR || k == SHK_UPDATE) && n)) &&
+    if ((k == SHK_VBUF || k == SHK_IBUF || k == SHK_UBO || k == SHK_SSBO || k == SHK_IND || k == SHK_REPORT || k == SHK_XFB || k == SHK_COND ||
+         ((k == SHK_COPY || k == SHK_CLEAR || k == SHK_UPDATE) && n)) &&
         a >= atomic_load_explicit(&g_vp_lo, memory_order_relaxed) && a < atomic_load_explicit(&g_vp_hi, memory_order_relaxed))
         sparse_buffer_need(a, n);
 #endif
@@ -607,16 +608,20 @@ static void shp_report(uint64_t presents) {
 NVN(nvnMemoryPoolInitialize, NVNboolean, NVNmemoryPool *p, const NVNmemoryPoolBuilder *b) {
     const pool_builder_t *s = (const pool_builder_t *)b; pool_t *o = (pool_t *)p;
     pthread_mutex_lock(&g_pl_mu);   // (a pool initialized again without a Finalize: readers see its new fields only with its new serial)
-    o->magic = MAGIC('P', 'O', 'O', 'L'); o->flags = s->flags; o->mem = s->mem; o->size = s->size; o->vp = NULL; o->vmode = 0;
+    o->magic = MAGIC('P', 'O', 'O', 'L'); o->flags = s->flags; o->mem = s->mem; o->size = s->size; o->vp = NULL; o->vmode = 0; o->fb_done = 0;
     pl_put(o, ++g_plgen); uint64_t gen = g_plgen; pthread_mutex_unlock(&g_pl_mu);
     if (o->mem && !(o->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL) && (o->flags & NVN_MEMORY_POOL_FLAGS_SHADER_CODE) && shp_on()) shp_add(o, gen);   // (Shader-code pools)
     if (!o->mem && (o->flags & 0x200)) { uint8_t *vr = vpool_reserve(o); if (vr) o->mem = vr; }   // a virtual pool's own address range until its first mapping decides (see MapVirtual)
     else if (o->mem) {
 #if !PLAT_APPLE
         void vka_mem_phys_pool(const void *mem, uint64_t size, int add);   // 350: a physical pool backs virtual pools: placed in a memory type sparse buffers take (vka_mem.c seg_type)
+        void vka_mem_pool_add_ex(const void *mem, uint64_t size, int no_eager);
         if (o->flags & NVN_MEMORY_POOL_FLAGS_PHYSICAL) vka_mem_phys_pool(o->mem, o->size, 1);
-#endif
+        int no_eager = (o->flags & NVN_MEMORY_POOL_FLAGS_PHYSICAL) != 0 || ((o->flags & NVN_MEMORY_POOL_FLAGS_SHADER_CODE) && nvn_shader_pools_deferred());
+        vka_mem_pool_add_ex(o->mem, o->size, no_eager);
+#else
         mtl_pool_add(o->mem, o->size);
+#endif
         // File-backed pools (vka_mem.c, DM_MEM_FILEBACK; shader code by default on Android): kind 1 shader code, 2 a pool that may hold texture storage (not physical, virtual or compressible)
         int fbk = (o->flags & NVN_MEMORY_POOL_FLAGS_SHADER_CODE) ? 1 : !(o->flags & (NVN_MEMORY_POOL_FLAGS_PHYSICAL | NVN_MEMORY_POOL_FLAGS_VIRTUAL | NVN_MEMORY_POOL_FLAGS_COMPRESSIBLE)) ? 2 : 0;
         if (fbk) dm_gfx_pool_fileback(o->mem, o->size, fbk);
@@ -904,11 +909,16 @@ int nvn_flushed(const void *p, uint64_t n) {   // whether the CPU flushed any of
     return r;
 }
 __attribute__((weak)) int dm_codec_is_video_mem(const void *mem, uint64_t size, uint32_t *stride) { (void)mem; (void)size; (void)stride; return 0; }
+static void vpool_tex_mark(const pool_t *p, const uint8_t *mem, uint64_t size, int delta);
+static inline int tex_is_block_linear(const tex_t *o) {
+    return o->pool && o->mem && o->L.size && o->d.target != NVN_TEXTURE_TARGET_BUFFER &&
+           !(o->d.flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET));
+}
 NVN(nvnTextureInitialize, NVNboolean, NVNtexture *t, const NVNtextureBuilder *b) {
     const tex_builder_t *s = (const tex_builder_t *)b; tex_t *o = TX(t);
     // Re-initializing a texture object that is still live (without a Finalize first): release the host texture of the old serial first. SMBW re-initializes its transient render targets on the same object every frame and never Finalizes them;
     //   previously every init created a new private MTLTexture and the old one stayed in the serial table forever, so GPU memory grew about 13 MB per frame (killed by the memory watchdog at 24 GB)
-    if (o->magic == MAGIC('T', 'E', 'X', 0) && o->serial) { static uint64_t n; if (!n++) LOGQ(nvn, "[nvn] TextureInitialize on a texture object that is still live (no Finalize): releasing the old host texture (first case ser=%llu)", (unsigned long long)o->serial); mtl_tex_release(o); }
+    if (o->magic == MAGIC('T', 'E', 'X', 0) && o->serial) { static uint64_t n; if (!n++) LOGQ(nvn, "[nvn] TextureInitialize on a texture object that is still live (no Finalize): releasing the old host texture (first case ser=%llu)", (unsigned long long)o->serial); if (tex_is_block_linear(o)) vpool_tex_mark(o->pool, o->mem, o->L.size, -1); mtl_tex_release(o); }
     memset(o, 0, sizeof *o);
     o->magic = MAGIC('T', 'E', 'X', 0); o->d = s->d; o->pool = s->pool; o->off = s->off;
     o->has_layout = s->has_layout; memcpy(o->layout, s->layout, 8); o->set_swz = s->set_swz; o->stencil = s->stencil; o->swz = s->swz;
@@ -930,13 +940,25 @@ NVN(nvnTextureInitialize, NVNboolean, NVNtexture *t, const NVNtextureBuilder *b)
         nvn_tex_layout(&o->d, &o->L);
     }
     o->serial = nvn_new_serial(); mtl_tex_init(o);
+    if (tex_is_block_linear(o) && o->pool->vp) vpool_tex_mark(o->pool, o->mem, o->L.size, +1);
     if (o->mem) pc_use(o->pool, 't', o->off, o->L.size);
     if (o->mem && shp_use(SHK_TEX, (uint64_t)(uintptr_t)o->mem, o->L.size, NULL, NULL) == 2 && !g_shp_place) mtl_pool_need(o->mem, o->L.size, "a texture in a shader-code pool");   // (Shader-code pools: a texture is a data use)
-    if (o->mem && o->d.flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET)) mtl_pool_need(o->mem, o->L.size, "a linear texture");   // its GPU content is copied back into the storage (vka_tex_writeback)
+    if (o->mem && o->d.flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET)) {
+#ifdef __ANDROID__
+        if (o->pool->vp) sparse_buffer_need((uint64_t)(uintptr_t)o->mem, o->L.size);
+        else
+#endif
+        mtl_pool_need(o->mem, o->L.size, "a linear texture");   // its GPU content is copied back into the storage (vka_tex_writeback)
+    }
     static int tbuf_place = -1; if (tbuf_place < 0) { const char *e = getenv("DM_VK_TBUF"); tbuf_place = !(e && e[0] == '0'); }   // (DM_VK_TBUF=0: buffer textures unbound, as before)
     if (o->mem && o->d.target == NVN_TEXTURE_TARGET_BUFFER && tbuf_place) {   // the GPU reads and writes a buffer texture's storage itself (vka_tbuf.c: a texel buffer view over it, or rows copied from it)
         int bw, bh, bpb = nvn_fmt_bpb(o->d.format, &bw, &bh); uint64_t n = bpb > 0 ? (uint64_t)o->d.width * (uint64_t)bpb : 0;
-        mtl_pool_need(o->mem, n > o->L.size ? n : o->L.size, "a buffer texture");
+        uint64_t sz = n > o->L.size ? n : o->L.size;
+#ifdef __ANDROID__
+        if (o->pool->vp) sparse_buffer_need((uint64_t)(uintptr_t)o->mem, sz);
+        else
+#endif
+        mtl_pool_need(o->mem, sz, "a buffer texture");
     }
     {   // DM_NVN_TEXINFO=WxH also logs every texture of that size as it is initialized (render targets included): which ones share storage, and how their descriptions differ
         static int ti = -1; static uint32_t tw, th;
@@ -955,7 +977,7 @@ NVN(nvnTextureInitialize, NVNboolean, NVNtexture *t, const NVNtextureBuilder *b)
     ft_add(o);
     return 1;
 }
-NVN(nvnTextureFinalize, void, NVNtexture *t) { ft_del(TX(t)->serial); mtl_tex_release(TX(t)); TX(t)->magic = 0; }
+NVN(nvnTextureFinalize, void, NVNtexture *t) { tex_t *o = TX(t); if (o->magic == MAGIC('T', 'E', 'X', 0) && tex_is_block_linear(o)) vpool_tex_mark(o->pool, o->mem, o->L.size, -1); ft_del(o->serial); mtl_tex_release(o); o->magic = 0; }
 NVN(nvnTextureGetFlags, NVNtextureFlags, const NVNtexture *t) { return (NVNtextureFlags)CTX(t)->d.flags; }
 NVN(nvnTextureGetWidth, int, const NVNtexture *t) { return (int)CTX(t)->d.width; }
 NVN(nvnTextureGetHeight, int, const NVNtexture *t) { return (int)CTX(t)->d.height; }
@@ -1852,7 +1874,8 @@ static void copy_keep(const cmd_t *cb, p_copy_b2t *o, uintptr_t ra) {
 }
 NVN(nvnCommandBufferCopyBufferToTexture, void, NVNcommandBuffer *c, NVNbufferAddress src, const NVNtexture *t, const NVNtextureView *v,
     const NVNcopyRegion *r, int flags) {
-    shp_bind(SHK_COPY, src, 0);
+    int64_t row_ = 0, img_ = 0; size_t spn = t && r ? copy_span(CTX(t), r, CB(c)->copy_row, CB(c)->copy_img, &row_, &img_) : 0;
+    shp_bind(SHK_COPY, src, spn ? (uint64_t)spn : (t ? CTX(t)->L.size : 0));
     uintptr_t ra = (uintptr_t)__builtin_return_address(0); int keep = copy_staging_site(ra);
     p_copy_b2t *o = (p_copy_b2t *)rec(c, OP_COPY_B2T, SNAP_OFF(p_copy_b2t) + sizeof(tex_t) + (keep ? sizeof(p_copy_kept) : 0));
     o->src = src; o->tex = tex_snap(o, SNAP_OFF(p_copy_b2t), 0, t, ra); copy_view(&o->view, &o->has_view, v); o->r = *r; o->flags = flags & ~DM_COPY_KEPT;
@@ -1860,7 +1883,8 @@ NVN(nvnCommandBufferCopyBufferToTexture, void, NVNcommandBuffer *c, NVNbufferAdd
 }
 NVN(nvnCommandBufferCopyTextureToBuffer, void, NVNcommandBuffer *c, const NVNtexture *t, const NVNtextureView *v, const NVNcopyRegion *r,
     NVNbufferAddress dst, int flags) {
-    shp_bind(SHK_COPY, dst, 0);
+    int64_t row_ = 0, img_ = 0; size_t spn = t && r ? copy_span(CTX(t), r, CB(c)->copy_row, CB(c)->copy_img, &row_, &img_) : 0;
+    shp_bind(SHK_COPY, dst, spn ? (uint64_t)spn : (t ? CTX(t)->L.size : 0));
     p_copy_b2t *o = REC_SNAP(c, OP_COPY_T2B, p_copy_b2t, 1); o->src = dst; o->tex = tex_snap(o, SNAP_OFF(p_copy_b2t), 0, t, (uint64_t)__builtin_return_address(0)); copy_view(&o->view, &o->has_view, v); o->r = *r; o->flags = flags;
 }
 // Clear a texture region with the given value (float / unsigned integer versions; mask = channel write mask)
@@ -3062,6 +3086,50 @@ NVN(nvnBufferBuilderSetDefaults, void, NVNbufferBuilder *b) { NVNdevice *d = BB(
 NVN(nvnBufferBuilderSetDevice, void, NVNbufferBuilder *b, NVNdevice *d) { BB(b)->dev = d; }
 NVN(nvnBufferBuilderGetDevice, NVNdevice *, const NVNbufferBuilder *b) { return ((const buf_builder_t *)b)->dev; }
 NVN(nvnBufferBuilderSetStorage, void, NVNbufferBuilder *b, NVNmemoryPool *p, ptrdiff_t off, size_t n) { BB(b)->pool = (const pool_t *)p; BB(b)->off = off; BB(b)->size = n; }
+#ifdef __ANDROID__
+typedef struct { const void *obj; uint64_t lo, hi; } vbuf_ent;
+static vbuf_ent *g_vbufs; static int g_nvbuf, g_cvbuf;
+static _Atomic int g_nvbuf_a;
+static pthread_mutex_t g_vb_mu = PTHREAD_MUTEX_INITIALIZER;
+static void vbuf_track_add(const void *obj, uint64_t lo, uint64_t size) {
+    if (!obj || !lo || !size) return;
+    uint64_t hi = lo + size;
+    pthread_mutex_lock(&g_vb_mu);
+    for (int i = 0; i < g_nvbuf; i++) if (g_vbufs[i].obj == obj) { g_vbufs[i].lo = lo; g_vbufs[i].hi = hi; pthread_mutex_unlock(&g_vb_mu); return; }
+    if (g_nvbuf == g_cvbuf) {
+        int nc = g_cvbuf ? g_cvbuf * 2 : 128;
+        vbuf_ent *q = realloc(g_vbufs, (size_t)nc * sizeof *q);
+        if (!q) { pthread_mutex_unlock(&g_vb_mu); return; }
+        g_vbufs = q; g_cvbuf = nc;
+    }
+    g_vbufs[g_nvbuf++] = (vbuf_ent){obj, lo, hi};
+    atomic_store_explicit(&g_nvbuf_a, g_nvbuf, memory_order_release);
+    pthread_mutex_unlock(&g_vb_mu);
+}
+static void vbuf_track_del(const void *obj) {
+    if (!obj || !atomic_load_explicit(&g_nvbuf_a, memory_order_acquire)) return;
+    pthread_mutex_lock(&g_vb_mu);
+    for (int i = 0; i < g_nvbuf; i++) if (g_vbufs[i].obj == obj) {
+        g_vbufs[i] = g_vbufs[--g_nvbuf];
+        atomic_store_explicit(&g_nvbuf_a, g_nvbuf, memory_order_release);
+        break;
+    }
+    pthread_mutex_unlock(&g_vb_mu);
+}
+int nvn_vbuf_bounds(uint64_t addr, uint64_t *lo, uint64_t *hi) {
+    if (!addr || !atomic_load_explicit(&g_nvbuf_a, memory_order_acquire)) return 0;
+    uint64_t blo = 0, bhi = 0;
+    pthread_mutex_lock(&g_vb_mu);
+    for (int i = 0; i < g_nvbuf; i++) if (g_vbufs[i].lo <= addr && addr < g_vbufs[i].hi) {
+        if (g_vbufs[i].hi > bhi) { blo = g_vbufs[i].lo; bhi = g_vbufs[i].hi; }
+    }
+    pthread_mutex_unlock(&g_vb_mu);
+    if (!bhi) return 0;
+    if (lo) *lo = blo;
+    if (hi) *hi = bhi;
+    return 1;
+}
+#endif
 NVN(nvnBufferInitialize, NVNboolean, NVNbuffer *buf, const NVNbufferBuilder *b) {
     const buf_builder_t *bb = (const buf_builder_t *)b;
     memset(buf, 0, sizeof(buf_t));
@@ -3073,13 +3141,33 @@ NVN(nvnBufferInitialize, NVNboolean, NVNbuffer *buf, const NVNbufferBuilder *b) 
     // compressing encoder (when the pause menu opens, and near a save commit): the buffer's one use is a texture-to-buffer copy of the picture's own extent, which lies inside the pool. Not an error by itself: one line.
     if ((uint64_t)bb->off + bb->size > bb->pool->size) ONCE_LOGQ(nvn, "BufferInitialize: a buffer reaches past the end of its pool (offset %#llx size %#llx pool %#llx); only an access that leaves the pool is an error, and it is reported where it happens", (unsigned long long)bb->off, (unsigned long long)bb->size, (unsigned long long)bb->pool->size);
     *(buf_t *)buf = (buf_t){.magic = MAGIC('B', 'U', 'F', 0), .pool = bb->pool, .off = bb->off, .size = bb->size};
-    pc_use(bb->pool, 'b', bb->off, bb->size); if (!shp_skip(SHK_BUFOBJ, (uint64_t)(uintptr_t)(bb->pool->mem + bb->off), bb->size)) mtl_pool_need(bb->pool->mem + bb->off, bb->size, "a buffer");   // the GPU reaches a buffer by its address (Shader-code pools: by a command naming it)
+    pc_use(bb->pool, 'b', bb->off, bb->size);
+#ifdef __ANDROID__
+    if (bb->pool->vp) {
+        uint64_t va = (uint64_t)(uintptr_t)(bb->pool->mem + bb->off);
+        vbuf_track_add(buf, va, bb->size);
+        sparse_buffer_need(va, bb->size);
+    } else
+#endif
+    if (!shp_skip(SHK_BUFOBJ, (uint64_t)(uintptr_t)(bb->pool->mem + bb->off), bb->size)) mtl_pool_need(bb->pool->mem + bb->off, bb->size, "a buffer");   // the GPU reaches a buffer by its address (Shader-code pools: by a command naming it)
     OLOG("BufferInitialize %p pool=%p off=%#llx size=%#llx", (void *)buf, (const void *)bb->pool, (unsigned long long)bb->off, (unsigned long long)bb->size);
     return 1;
 }
-NVN(nvnBufferFinalize, void, NVNbuffer *buf) { ((buf_t *)buf)->magic = 0; }
+NVN(nvnBufferFinalize, void, NVNbuffer *buf) {
+#ifdef __ANDROID__
+    vbuf_track_del(buf);
+#endif
+    ((buf_t *)buf)->magic = 0;
+}
 NVN(nvnBufferSetDebugLabel, void, NVNbuffer *buf, const char *s) { (void)buf; (void)s; }
-NVN(nvnBufferGetAddress, NVNbufferAddress, const NVNbuffer *buf) { if (!shp_skip(SHK_BUFOBJ, (uint64_t)(uintptr_t)(BF(buf)->pool->mem + BF(buf)->off), BF(buf)->size)) mtl_pool_need(BF(buf)->pool->mem + BF(buf)->off, BF(buf)->size, "a buffer's address"); return (NVNbufferAddress)(BF(buf)->pool->mem + BF(buf)->off); }   // (again here: a virtual pool's storage may have moved since the buffer was made)
+NVN(nvnBufferGetAddress, NVNbufferAddress, const NVNbuffer *buf) {
+#ifdef __ANDROID__
+    if (BF(buf)->pool->vp) sparse_buffer_need((uint64_t)(uintptr_t)(BF(buf)->pool->mem + BF(buf)->off), BF(buf)->size);
+    else
+#endif
+    if (!shp_skip(SHK_BUFOBJ, (uint64_t)(uintptr_t)(BF(buf)->pool->mem + BF(buf)->off), BF(buf)->size)) mtl_pool_need(BF(buf)->pool->mem + BF(buf)->off, BF(buf)->size, "a buffer's address");
+    return (NVNbufferAddress)(BF(buf)->pool->mem + BF(buf)->off);
+}   // (again here: a virtual pool's storage may have moved since the buffer was made)
 // A buffer or pool the CPU has no access to (NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS) maps to NULL, as in NVN, though the host's storage is CPU memory: EA SPORTS FC 27's Frostbite
 // renderer takes a buffer's GPU address as GetAddress + (its data pointer − Map), with a null data pointer for such a buffer (OpcodeCopySubresource), so a real pointer made the
 // copy's destination address 0 (FATAL buffer copy address is in no memory pool)
@@ -3128,11 +3216,34 @@ _Static_assert(sizeof(map_req) == 0x28, "NVNmappingRequest");
 // mapping) and the later mappings were refused (`[RED] MapVirtual: non-contiguous mapping`). A pool larger than the application pool is sparse from the start
 enum { NVRUN = 1024, VPT_LEAF = 512 };   // a page-table leaf covers 2 MB
 typedef struct { const uint8_t *phys; uint64_t gen; } vpte;
-struct vpool { const pool_t *pool; uint8_t *base; uint64_t len, size, top; int nrun; struct { uint64_t lo, hi; } run[NVRUN]; vpte **pt; uint8_t *buffer_pages; };   // len: reserved; size: the pool's; top: highest mapped end so far (logged per 128 MB)
+struct vpool { const pool_t *pool; uint8_t *base; uint64_t len, size, top; int nrun; struct { uint64_t lo, hi; } run[NVRUN]; vpte **pt; uint8_t *buffer_pages; uint16_t **tex_ref; };   // len: reserved; size: the pool's; top: highest mapped end so far (logged per 128 MB); tex_ref: 2 MiB leaves of 32 x 64 KiB block-linear texture refcounts
 static struct vpool **g_vp; static int g_nvp, g_cvp;   // the pools with a range of their own, under g_vp_mu
 static pthread_mutex_t g_vp_mu = PTHREAD_MUTEX_INITIALIZER;
 static _Atomic uint64_t g_vp_gen;   // bumped per mapping request
+static _Atomic uint64_t g_sp_map_placed_b, g_sp_map_skip_sc_n, g_sp_map_skip_sc_b, g_sp_map_skip_tx_n, g_sp_map_skip_tx_b;
+static _Atomic uint64_t g_sp_tex_orda_n, g_sp_tex_orda_b, g_sp_tex_ordb_n, g_sp_tex_ordb_b;
 static struct vpool *vpool_of(const pool_t *o) { return o->vp; }
+static inline int vpool_4k_is_tex_only(const struct vpool *v, uint64_t off) {   // caller holds g_vp_mu
+    if (!v->tex_ref || off >= v->size) return 0;
+    const uint16_t *leaf = v->tex_ref[off >> 21];
+    if (!leaf || !leaf[(off >> 16) & 31]) return 0;
+    if (v->buffer_pages && off < v->len && (v->buffer_pages[off >> 15] & (1u << ((off >> 12) & 7)))) return 0;
+    return 1;
+}
+static int vpool_range_is_tex_only(const struct vpool *v, uint64_t voff, uint64_t size) {   // caller holds g_vp_mu
+    if (!v->tex_ref || !size || voff >= v->size) return 0;
+    uint64_t end = voff + size; if (end > v->size) end = v->size;
+    for (uint64_t pg = voff >> 16, pe = (end + 0xFFFFu) >> 16; pg < pe; pg++) {
+        const uint16_t *leaf = v->tex_ref[pg >> 5];
+        if (!leaf || !leaf[pg & 31]) return 0;
+    }
+    if (v->buffer_pages && voff < v->len) {
+        uint64_t bend = end < v->len ? end : v->len;
+        for (uint64_t at = voff & ~0xFFFull; at < bend; at += 0x1000)
+            if (v->buffer_pages[at >> 15] & (1u << ((at >> 12) & 7))) return 0;
+    }
+    return 1;
+}
 static uint8_t *vpool_reserve(pool_t *o) {   // → the reserved range, or NULL
     if (!(o->flags & 0x200)) return NULL;
 #if PLAT_IOS   // 1 GB: Monster Hunter Rise's buffers stay under 0x20100000 through its opening, its textures (32 GB in) are read through the page table, and 4 GB guest + 1 GB stays near the 5 GB proven on a phone
@@ -3141,7 +3252,19 @@ static uint8_t *vpool_reserve(pool_t *o) {   // → the reserved range, or NULL
     uint64_t len = o->size < (64ull << 30) ? o->size : 64ull << 30;
 #endif
     len = (len + (uint64_t)getpagesize() - 1) & ~((uint64_t)getpagesize() - 1);
-    void *a = mmap(NULL, len, PROT_NONE, MAP_ANON | MAP_PRIVATE, -1, 0);
+    void *a = MAP_FAILED;
+    static const uint64_t aligns[] = { 2ull << 20, 65536ull };   // 2 MiB aligns both 64 KiB sparse buffer granules (vka_mem.c vka_vwin_run) and 2 MiB gmem lookup hints / VPT_LEAF
+    for (size_t ai = 0; ai < sizeof aligns / sizeof *aligns && a == MAP_FAILED; ai++) {
+        uint64_t al = aligns[ai];
+        void *raw = mmap(NULL, len + al, PROT_NONE, MAP_ANON | MAP_PRIVATE, -1, 0);
+        if (raw == MAP_FAILED) continue;
+        uintptr_t r0 = (uintptr_t)raw, a0 = (r0 + al - 1) & ~(al - 1);
+        if (a0 > r0) munmap((void *)r0, a0 - r0);
+        uintptr_t tail = (r0 + (uintptr_t)(len + al)) - (a0 + (uintptr_t)len);
+        if (tail) munmap((void *)(a0 + (uintptr_t)len), tail);
+        a = (void *)a0;
+    }
+    if (a == MAP_FAILED) a = mmap(NULL, len, PROT_NONE, MAP_ANON | MAP_PRIVATE, -1, 0);
     if (a == MAP_FAILED) { LOG("[RED] virtual pool %p: cannot reserve %#llx bytes of address space (errno %d)", (const void *)o, (unsigned long long)len, errno); return NULL; }
     struct vpool *v = calloc(1, sizeof *v);
     if (!v || !(v->pt = calloc((o->size + (2u << 20) - 1) >> 21, sizeof *v->pt))) die("sparse pool allocation failed");
@@ -3163,8 +3286,11 @@ static void vpool_drop(pool_t *o) {   // caller holds g_vp_mu
     struct vpool *v = o->vp; if (!v) return;
     for (int k = 0; k < v->nrun; k++) mtl_pool_del(v->base + v->run[k].lo);
     munmap(v->base, v->len);
-    for (uint64_t l = 0; l < (v->size + (2u << 20) - 1) >> 21; l++) free(v->pt[l]);
+    uint64_t nleaf = (v->size + (2u << 20) - 1) >> 21;
+    for (uint64_t l = 0; l < nleaf; l++) free(v->pt[l]);
+    if (v->tex_ref) { for (uint64_t l = 0; l < nleaf; l++) free(v->tex_ref[l]); free(v->tex_ref); }
     for (int i = 0; i < g_nvp; i++) if (g_vp[i] == v) { memmove(&g_vp[i], &g_vp[i + 1], (size_t)(g_nvp - 1 - i) * sizeof *g_vp); g_nvp--; break; }
+    atomic_fetch_add(&g_vp_gen, 1);   // cached translations must not outlive a removed pool
     free(v->buffer_pages); free(v->pt); free(v); o->vp = NULL;
 }
 static void vpool_release(pool_t *o) { pthread_mutex_lock(&g_vp_mu); vpool_drop(o); pthread_mutex_unlock(&g_vp_mu); }
@@ -3215,8 +3341,8 @@ static int vpool_map(struct vpool *v, const map_req *r) {   // caller holds g_vp
     }
     uintptr_t from = (uintptr_t)ph->mem + (uintptr_t)r->poff;
 #if !PLAT_APPLE
-    // 350: not aliased on Android (private anonymous guest RAM): the GPU's view resolves through the page table (nvn_sparse_resolve, vka_addr), and MapVirtual places the
-    // physical range (mtl_pool_need), as a buffer's address would
+    // 350: not aliased on Android (private anonymous guest RAM): the GPU's view resolves through the page table (nvn_sparse_resolve, vka_addr), and MapVirtual places
+    // buffer-capable physical ranges (mtl_pool_need), while texture-only mappings stay lazy and file-backed
     (void)from; { static _Atomic int once; if (!atomic_exchange(&once, 1)) LOGQ(nvn, "[nvn] virtual pool %p: sparse; its GPU addresses resolve through the page table to the physical pools (no CPU alias on Android)", (const void *)v->pool); }
     return 1;
 #else
@@ -3251,6 +3377,18 @@ NVN(nvnMemoryPoolMapVirtual, NVNboolean, NVNmemoryPool *p, int n, const NVNmappi
     }
     int mapped = 0;
     while (v && mapped < n && (ok = vpool_map(v, &r[mapped]))) mapped++;
+#if !PLAT_APPLE
+    uint8_t to_stack[64], *to = NULL;
+    if (v && ok && mapped > 0) {
+        to = mapped <= 64 ? to_stack : malloc((size_t)mapped);
+        for (int i = 0; to && i < mapped; i++) {
+            if (!r[i].phys) to[i] = 0;
+            else if (r[i].storage_class >= 0x120) to[i] = 1;
+            else if (vpool_range_is_tex_only(v, (uint64_t)r[i].voff, r[i].size)) to[i] = 2;
+            else to[i] = 0;
+        }
+    }
+#endif
 #ifdef __ANDROID__
     uint64_t base = v && v->buffer_pages ? (uintptr_t)v->base : 0, len = base ? v->len : 0;
 #endif
@@ -3263,8 +3401,24 @@ NVN(nvnMemoryPoolMapVirtual, NVNboolean, NVNmemoryPool *p, int n, const NVNmappi
     for (int i = 0; i < n; i++) if (r[i].phys) pc_use((const pool_t *)r[i].phys, 'm', r[i].poff, r[i].size);   // (requested: counted whether or not they succeed)
     for (int i = 0; i < n; i++) if (r[i].phys && ((const pool_t *)r[i].phys)->mem) shp_bind(SHK_MAP, (uint64_t)(uintptr_t)((const pool_t *)r[i].phys)->mem + r[i].poff, r[i].size);   // (Shader-code pools: a data use)
 #if !PLAT_APPLE
-    // 350: the GPU reaches a sparse mapping's physical pages through their own addresses (nvn_sparse_resolve), so they are placed now, as a buffer's address places its pool
-    for (int i = 0; v && ok && i < n; i++) { const pool_t *ph = (const pool_t *)r[i].phys; if (ph && ph->mem) mtl_pool_need(ph->mem + r[i].poff, r[i].size, "a sparse pool mapping"); }
+    // 350: place virtual-pool buffers on demand via sparse_buffer_need / sparse_buffer_place; leave other physical mappings lazy and file-backed unless DM_VK_SPARSE_EAGER_MAP=1
+    static int eager_map = -1;
+    if (eager_map < 0) { const char *e = getenv("DM_VK_SPARSE_EAGER_MAP"); eager_map = e && atoi(e) > 0; }
+    for (int i = 0; v && ok && i < mapped; i++) {
+        const pool_t *ph = (const pool_t *)r[i].phys;
+        if (!ph || !ph->mem) continue;
+        uint8_t kind = to ? to[i] : 0;
+        if (!eager_map || kind) {
+            if (kind == 1) { atomic_fetch_add(&g_sp_map_skip_sc_n, 1); atomic_fetch_add(&g_sp_map_skip_sc_b, r[i].size); }
+            else { atomic_fetch_add(&g_sp_map_skip_tx_n, 1); atomic_fetch_add(&g_sp_map_skip_tx_b, r[i].size); }
+            if (!__atomic_exchange_n(&((pool_t *)ph)->fb_done, 1, __ATOMIC_RELAXED))
+                dm_gfx_pool_fileback(ph->mem, ph->size, 2);
+            continue;
+        }
+        atomic_fetch_add(&g_sp_map_placed_b, r[i].size);
+        mtl_pool_need(ph->mem + r[i].poff, r[i].size, "a sparse pool mapping");
+    }
+    if (to && to != to_stack) free(to);
 #endif
     if (v) return (NVNboolean)ok;
     for (int i = 0; i < n; i++) {
@@ -3785,6 +3939,66 @@ static struct vpool *vpool_at(const void *pool, uint64_t a) {   // caller holds 
     for (int k = 0; k < g_nvp; k++) { v = g_vp[k]; if ((const void *)v->pool == pool && a >= (uint64_t)(uintptr_t)v->base && a < (uint64_t)(uintptr_t)v->base + v->size) return v; }
     return hit;   // (a stale pool pointer: the live pool reserved at a, if any)
 }
+static void vpool_tex_mark(const pool_t *p, const uint8_t *mem, uint64_t size, int delta) {
+    if (!p || !mem || !size || !__atomic_load_n(&g_nvp, __ATOMIC_RELAXED)) return;
+    pthread_mutex_lock(&g_vp_mu);
+    struct vpool *v = vpool_at(p, (uint64_t)(uintptr_t)mem);
+    if (!v || v->pool != p) { pthread_mutex_unlock(&g_vp_mu); return; }
+    uint64_t base = (uint64_t)(uintptr_t)v->base, a = (uint64_t)(uintptr_t)mem;
+    if (a < base || a - base >= v->size) { pthread_mutex_unlock(&g_vp_mu); return; }
+    uint64_t off = a - base, end = off + size; if (end > v->size) end = v->size;
+    if (delta > 0) {
+        const vpte *e0 = vpt_get(v, off), *e1 = end > off + 0x1000 ? vpt_get(v, end - 1) : e0;
+        if ((e0 && e0->phys) || (e1 && e1->phys)) { atomic_fetch_add(&g_sp_tex_ordb_n, 1); atomic_fetch_add(&g_sp_tex_ordb_b, end - off); }
+        else { atomic_fetch_add(&g_sp_tex_orda_n, 1); atomic_fetch_add(&g_sp_tex_orda_b, end - off); }
+        if (!v->tex_ref) v->tex_ref = calloc((v->size + (2u << 20) - 1) >> 21, sizeof *v->tex_ref);
+    }
+    if (v->tex_ref) {
+        for (uint64_t pg = off >> 16, pe = (end + 0xFFFFu) >> 16; pg < pe; pg++) {
+            uint64_t l = pg >> 5; unsigned s = (unsigned)(pg & 31);
+            if (delta > 0) {
+                if (!v->tex_ref[l]) v->tex_ref[l] = calloc(32, sizeof(uint16_t));
+                if (v->tex_ref[l] && v->tex_ref[l][s] < 0xFFFFu) v->tex_ref[l][s]++;
+            } else if (v->tex_ref[l] && v->tex_ref[l][s] > 0 && v->tex_ref[l][s] < 0xFFFFu) {
+                v->tex_ref[l][s]--;
+            }
+        }
+    }
+    pthread_mutex_unlock(&g_vp_mu);
+}
+int nvn_sparse_has_tex(uint64_t a, uint64_t n) {
+    if (!__atomic_load_n(&g_nvp, __ATOMIC_RELAXED)) return 1;
+    pthread_mutex_lock(&g_vp_mu);
+    struct vpool *v = vpool_at(NULL, a);
+    if (!v) { pthread_mutex_unlock(&g_vp_mu); return 1; }
+    int found = 0;
+    if (v->tex_ref && n) {
+        uint64_t base = (uint64_t)(uintptr_t)v->base, off = a - base, end = off + n;
+        if (end > v->size) end = v->size;
+        for (uint64_t pg = off >> 16, pe = (end + 0xFFFFu) >> 16; pg < pe; ) {
+            const uint16_t *leaf = v->tex_ref[pg >> 5];
+            if (!leaf) { pg = (pg & ~31ull) + 32; continue; }
+            if (leaf[pg & 31]) { found = 1; break; }
+            pg++;
+        }
+    }
+    pthread_mutex_unlock(&g_vp_mu);
+    return found;
+}
+void nvn_sparse_place_stats(uint64_t *placed_b, uint64_t *skip_sc_n, uint64_t *skip_sc_b,
+                            uint64_t *skip_tx_n, uint64_t *skip_tx_b,
+                            uint64_t *ord_a_n, uint64_t *ord_a_b,
+                            uint64_t *ord_b_n, uint64_t *ord_b_b) {
+    if (placed_b) *placed_b = atomic_load_explicit(&g_sp_map_placed_b, memory_order_relaxed);
+    if (skip_sc_n) *skip_sc_n = atomic_load_explicit(&g_sp_map_skip_sc_n, memory_order_relaxed);
+    if (skip_sc_b) *skip_sc_b = atomic_load_explicit(&g_sp_map_skip_sc_b, memory_order_relaxed);
+    if (skip_tx_n) *skip_tx_n = atomic_load_explicit(&g_sp_map_skip_tx_n, memory_order_relaxed);
+    if (skip_tx_b) *skip_tx_b = atomic_load_explicit(&g_sp_map_skip_tx_b, memory_order_relaxed);
+    if (ord_a_n) *ord_a_n = atomic_load_explicit(&g_sp_tex_orda_n, memory_order_relaxed);
+    if (ord_a_b) *ord_a_b = atomic_load_explicit(&g_sp_tex_orda_b, memory_order_relaxed);
+    if (ord_b_n) *ord_b_n = atomic_load_explicit(&g_sp_tex_ordb_n, memory_order_relaxed);
+    if (ord_b_b) *ord_b_b = atomic_load_explicit(&g_sp_tex_ordb_b, memory_order_relaxed);
+}
 #ifdef __ANDROID__
 // Buffer addresses carry no pool identity. Only the reserved part is unambiguous. Unlike vpt_walk for
 // texture dirtiness, the first hole or nonconsecutive page ends the range, even within a single leaf.
@@ -3927,6 +4141,135 @@ uint64_t nvn_sparse_run(uint64_t a, uint64_t n, uint64_t *physical) {
     pthread_mutex_unlock(&g_vp_mu);
     return run;
 }
+// The next mapped page address in [a, hi) of a sparse virtual pool (or hi when none), skipping unmapped 2 MiB leaves in one step (for vw_pieces over 128 MiB+ windows)
+uint64_t nvn_sparse_next(uint64_t a, uint64_t hi) {
+    if (!__atomic_load_n(&g_nvp, __ATOMIC_RELAXED) || a >= hi) return hi;
+    pthread_mutex_lock(&g_vp_mu);
+    struct vpool *v = vpool_at(NULL, a);
+    uint64_t res = hi;
+    if (v) {
+        uint64_t base = (uint64_t)(uintptr_t)v->base, cap = v->len < v->size ? v->len : v->size;
+        uint64_t end = hi - base < cap ? hi - base : cap;
+        for (uint64_t o = (a - base) & ~0xFFFull; o < end; ) {
+            const vpte *leaf = v->pt[o >> 21];
+            if (!leaf) { o = (o & ~((2ull << 20) - 1)) + (2ull << 20); continue; }
+            if (leaf[(o >> 12) & (VPT_LEAF - 1)].phys) { res = base + o; break; }
+            o += 0x1000;
+        }
+    }
+    pthread_mutex_unlock(&g_vp_mu);
+    return res < a ? a : res;
+}
+static inline int vpool_has_tex_at(const struct vpool *v, uint64_t off) {   // caller holds g_vp_mu
+    if (!v->tex_ref || off >= v->size) return 0;
+    const uint16_t *leaf = v->tex_ref[off >> 21];
+    return leaf && leaf[(off >> 16) & 31] != 0;
+}
+uint64_t nvn_sparse_tex_run(uint64_t a, uint64_t n, uint64_t *physical) {
+    if (!__atomic_load_n(&g_nvp, __ATOMIC_RELAXED) || !n) return 0;
+    pthread_mutex_lock(&g_vp_mu);
+    struct vpool *v = vpool_at(NULL, a);
+    uint64_t run = 0;
+    if (v && v->tex_ref) {
+        uint64_t offset = a - (uint64_t)(uintptr_t)v->base, cap = v->len < v->size ? v->len : v->size, limit = offset < cap ? cap - offset : 0;
+        if (n > limit) n = limit;
+        while (run < n) {
+            if (!vpool_has_tex_at(v, offset + run)) break;
+            uint64_t page_off = (offset + run) & 0xfff;
+            const vpte *e = vpt_get(v, offset + run);
+            if (!e || !e->phys) break;
+            uint64_t ptr = (uint64_t)(uintptr_t)e->phys + page_off;
+            if (!run) *physical = ptr;
+            else if (ptr != *physical + run) break;
+            uint64_t bytes = 0x1000 - page_off;
+            run += bytes < n - run ? bytes : n - run;
+        }
+    }
+    pthread_mutex_unlock(&g_vp_mu);
+    return run;
+}
+uint64_t nvn_sparse_tex_next(uint64_t a, uint64_t hi) {
+    if (!__atomic_load_n(&g_nvp, __ATOMIC_RELAXED) || a >= hi) return hi;
+    pthread_mutex_lock(&g_vp_mu);
+    struct vpool *v = vpool_at(NULL, a);
+    uint64_t res = hi;
+    if (v && v->tex_ref) {
+        uint64_t base = (uint64_t)(uintptr_t)v->base, cap = v->len < v->size ? v->len : v->size;
+        uint64_t end = hi - base < cap ? hi - base : cap;
+        for (uint64_t o = (a - base) & ~0xFFFull; o < end; ) {
+            const uint16_t *tleaf = v->tex_ref[o >> 21];
+            const vpte *leaf = v->pt[o >> 21];
+            if (!tleaf || !leaf) { o = (o & ~((2ull << 20) - 1)) + (2ull << 20); continue; }
+            if (!tleaf[(o >> 16) & 31]) { o = (o & ~0xFFFFull) + 0x10000; continue; }
+            if (leaf[(o >> 12) & (VPT_LEAF - 1)].phys) { res = base + o; break; }
+            o += 0x1000;
+        }
+    }
+    pthread_mutex_unlock(&g_vp_mu);
+    return res < a ? a : res;
+}
+// Runs of mapped pages in a sparse virtual pool excluding pure block-linear texture pages (tex_ref > 0 with no buffer_pages bit), for vw_pieces so 128 MiB virtual windows do not place texture physical pools
+uint64_t nvn_sparse_buf_run(uint64_t a, uint64_t n, uint64_t *physical) {
+    if (!__atomic_load_n(&g_nvp, __ATOMIC_RELAXED) || !n) return 0;
+    pthread_mutex_lock(&g_vp_mu);
+    struct vpool *v = vpool_at(NULL, a);
+    uint64_t run = 0;
+    if (v) {
+        uint64_t offset = a - (uint64_t)(uintptr_t)v->base, cap = v->len < v->size ? v->len : v->size, limit = offset < cap ? cap - offset : 0;
+        if (n > limit) n = limit;
+        while (run < n) {
+            if (vpool_4k_is_tex_only(v, offset + run)) break;
+            uint64_t page_off = (offset + run) & 0xfff;
+            const vpte *e = vpt_get(v, offset + run);
+            if (!e || !e->phys) break;
+            uint64_t ptr = (uint64_t)(uintptr_t)e->phys + page_off;
+            if (!run) *physical = ptr;
+            else if (ptr != *physical + run) break;
+            uint64_t bytes = 0x1000 - page_off;
+            run += bytes < n - run ? bytes : n - run;
+        }
+    }
+    pthread_mutex_unlock(&g_vp_mu);
+    return run;
+}
+uint64_t nvn_sparse_buf_next(uint64_t a, uint64_t hi) {
+    if (!__atomic_load_n(&g_nvp, __ATOMIC_RELAXED) || a >= hi) return hi;
+    pthread_mutex_lock(&g_vp_mu);
+    struct vpool *v = vpool_at(NULL, a);
+    uint64_t res = hi;
+    if (v) {
+        uint64_t base = (uint64_t)(uintptr_t)v->base, cap = v->len < v->size ? v->len : v->size;
+        uint64_t end = hi - base < cap ? hi - base : cap;
+        for (uint64_t o = (a - base) & ~0xFFFull; o < end; ) {
+            const vpte *leaf = v->pt[o >> 21];
+            if (!leaf) { o = (o & ~((2ull << 20) - 1)) + (2ull << 20); continue; }
+            if (leaf[(o >> 12) & (VPT_LEAF - 1)].phys && !vpool_4k_is_tex_only(v, o)) { res = base + o; break; }
+            o += 0x1000;
+        }
+    }
+    pthread_mutex_unlock(&g_vp_mu);
+    return res < a ? a : res;
+}
+// Contiguous mapped non-texture-only virtual span starting at a (up to max_len), for unknown-length indirect index/vertex buffers (#4199)
+uint64_t nvn_sparse_mapped_span(uint64_t a, uint64_t max_len) {
+    if (!__atomic_load_n(&g_nvp, __ATOMIC_RELAXED) || !max_len) return 0;
+    pthread_mutex_lock(&g_vp_mu);
+    struct vpool *v = vpool_at(NULL, a);
+    uint64_t span = 0;
+    if (v) {
+        uint64_t offset = a - (uint64_t)(uintptr_t)v->base, cap = v->len < v->size ? v->len : v->size, limit = offset < cap ? cap - offset : 0;
+        if (max_len > limit) max_len = limit;
+        while (span < max_len) {
+            if (vpool_4k_is_tex_only(v, offset + span)) break;
+            const vpte *e = vpt_get(v, offset + span);
+            if (!e || !e->phys) break;
+            uint64_t bytes = 0x1000 - ((offset + span) & 0xfff);
+            span += bytes < max_len - span ? bytes : max_len - span;
+        }
+    }
+    pthread_mutex_unlock(&g_vp_mu);
+    return span;
+}
 // Every mapped run of the sparse pools: virtual [vlo, vhi) backed by consecutive physical memory from plo, at most max, by pool and address. Ported from Peanuts (MaliPeanutGPT
 // hle_nvn.c) for raw global memory's table (vka_mem.c vka_mem_chunks): a shader that loads at an address of a virtual pool finds the physical memory behind it
 int nvn_sparse_runs(uint64_t *vlo, uint64_t *vhi, uint64_t *plo, int max) {
@@ -3943,7 +4286,9 @@ int nvn_sparse_runs(uint64_t *vlo, uint64_t *vhi, uint64_t *plo, int max) {
             if (!leaf) { if (r_vhi > r_vlo) { vlo[out] = r_vlo; vhi[out] = r_vhi; plo[out] = r_plo; out++; r_vlo = r_vhi = r_plo = 0; } continue; }
             uint64_t rem = (cap - (l << 21)) >> 12, pend = rem < VPT_LEAF ? rem : VPT_LEAF;
             for (uint64_t p = 0; p < pend && out < max; p++) {
-                const uint8_t *ph = leaf[p].phys; uint64_t va = base + (l << 21) + (p << 12);
+                uint64_t vo = (l << 21) + (p << 12);
+                const uint8_t *ph = leaf[p].phys;
+                uint64_t va = base + vo;
                 if (ph) {
                     uint64_t pa = (uint64_t)(uintptr_t)ph;
                     if (r_vhi > r_vlo && va == r_vhi && pa == r_plo + (r_vhi - r_vlo)) r_vhi += 0x1000;
