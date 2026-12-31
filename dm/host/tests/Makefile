@@ -132,6 +132,7 @@ run: $(B)/t_oodle_stream $(B)/t_language $(B)/t_motion $(B)/t_heap_size $(B)/t_t
 	$(B)/t_android_deaddraw
 	$(B)/t_memload
 	$(B)/t_android_sparsefollow
+	$(B)/t_android_ssboopen
 	$(B)/t_android_lateblend
 	$(B)/t_android_libsahead
 	$(B)/t_android_cachefile
@@ -691,6 +692,9 @@ $(B)/t_android_reskeep: t_android_reskeep.c $(VKA)/vka_reskeep.h $(VKA)/vka_fbco
 run: $(B)/t_android_sparsefollow
 $(B)/t_android_sparsefollow: t_android_sparsefollow.c $(VKA)/vka_sparse_follow.h | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -fsanitize=address,undefined -I.. -o $@ t_android_sparsefollow.c
+run: $(B)/t_android_ssboopen
+$(B)/t_android_ssboopen: t_android_ssboopen.c $(VKA)/vka_ssbo_open.h | $(B)
+	$(CLANG) -O1 -g -Wall -Werror -fsanitize=address,undefined -I.. -o $@ t_android_ssboopen.c
 run: $(B)/t_android_lateblend
 $(B)/t_android_lateblend: t_android_lateblend.c $(VKA)/vka_lateblend.h $(VKA)/vka_gkey.h | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_lateblend.c
@@ -945,3 +949,7 @@ $(B)/t_android_fgbackend: t_android_fgbackend.c ../../gfx/vk_android/vka_fg_back
 .PHONY: android-fgbackend
 android-fgbackend: $(B)/t_android_fgbackend
 	$(B)/t_android_fgbackend
+# When an image is made again with a view's format in its format list, and when a draw ends its pass for it (vka_relist.h; vka_tex.c img_relist, tex_id_pending)
+run: $(B)/t_android_relist
+$(B)/t_android_relist: t_android_relist.c ../../gfx/vk_android/vka_relist.h | $(B)
+	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_relist.c

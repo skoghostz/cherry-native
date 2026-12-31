@@ -182,6 +182,7 @@ int vka_astc_gpu_encode_4x4(VkCommandBuffer cb,
     astc_gpu_pc_t pc = {width, height, stride, 0u};
     vk.vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_astc_pipe);
     vk.vkCmdPushDescriptorSetKHR(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_astc_lay, 0, 2, wr);
+    vka_dyn_push_lost(cb);   // 3DECKER-NX
     vk.vkCmdPushConstants(cb, g_astc_lay, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
     vk.vkCmdDispatch(cb, (bx + 7u) >> 3u, (by + 7u) >> 3u, 1u);
 
@@ -218,6 +219,7 @@ int vka_astc_gpu_decode_2d(VkCommandBuffer cb,
     astc_sample_pc_t pc = {width, height};
     vk.vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_dec_pipe);
     vk.vkCmdPushDescriptorSetKHR(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_dec_lay, 0, 2, wr);
+    vka_dyn_push_lost(cb);   // 3DECKER-NX
     vk.vkCmdPushConstants(cb, g_dec_lay, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
     vk.vkCmdDispatch(cb, (width + 7u) >> 3u, (height + 7u) >> 3u, 1u);
 

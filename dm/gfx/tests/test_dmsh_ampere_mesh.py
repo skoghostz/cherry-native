@@ -143,6 +143,59 @@ class Mesh(unittest.TestCase):
         outputs = {v[1] for v in ops[OP_VARIABLE] if v[2] == SC_OUTPUT}
         self.assertFalse([l for l in ops[OP_LOAD] if l[2] in outputs])
 
+    @staticmethod
+    def cull_flags(ops): return [d for d in ops[OP_DECORATE] if d[1:] == [DEC_BUILTIN, BUILTIN_CULL_PRIMITIVE]]
+
+    def test_mesh_viewport_mask(self):   # Final Fantasy VII Rebirth's 306 mesh programs: the per-primitive viewport mask (code 134, the last value) culls the primitive
+        for layout, locations in (([64, 32, 64, 0, 1, 2, 3, 4, 5, -1, 134], []), ([64, 32, 64, 0, 1, 2, 3, 8, 9, -1, 4, 134], [0])):
+            with self.subTest(layout=layout):
+                (_, ops), res = self.translate(self.MESH, stage='ms', local=[32, 1, 1], mesh=layout)
+                self.assertEqual(len(self.cull_flags(ops)), 1)
+                self.assertEqual(res['mesh']['primitive_locations'], locations)   # the mask is no location
+        self.refused(self.MESH, '', stage='ms', local=[32, 1, 1], mesh=[64, 32, 64, 0, 1, 2, 3, 4, 134])   # not per vertex
+
+    def test_mesh_cull_distance(self):   # Final Fantasy VII Rebirth's cull distance 7 (code 151): negative at the three corners culls, with no CullDistance built-in
+        OP_FORD_LESS_THAN, CAP_CULL_DISTANCE = 184, 33
+        for layout, slots in (([64, 32, 64, 0, 1, 2, 3, 4, 151], 1), ([64, 32, 64, 0, 1, 2, 3, 4, 145, 151], 2), ([64, 32, 64, 0, 1, 2, 3, 4, 151, -1, 134], 1),
+                              ([124, 126, 64, *range(4, 60), 0, 1, 2, 3, 151], 1)):   # (the last: more planes than the workgroup copy holds)
+            with self.subTest(layout=layout):
+                (_, ops), res = self.translate(self.MESH, stage='ms', local=[32, 1, 1], mesh=layout)
+                self.assertNotIn([CAP_CULL_DISTANCE], ops[17])
+                self.assertEqual(len(self.cull_flags(ops)), 1)
+                self.assertEqual(len(ops[OP_FORD_LESS_THAN]), 3 * slots * -(-layout[1] // 32))   # (each of the 32 threads tests its share of the primitives)
+        self.refused(self.MESH, '', stage='ms', local=[32, 1, 1], mesh=[64, 32, 64, 0, 1, 2, 3, -1, 151])   # not per primitive
+
+    @unittest.skipUnless(shutil.which('cc') and os.name == 'posix', 'a C compiler')
+    def test_mesh_cull_through_compute(self):   # the same programs as the compute fallback draws them (vk_android/vka_memu_spv.c): both of its modules validate
+        import ctypes as C
+        root = Path(__file__).resolve().parents[1]; d = tempfile.mkdtemp(prefix='memu_'); self.addCleanup(shutil.rmtree, d, True)
+        subprocess.run(['cc', '-shared', '-fPIC', '-O1', '-w', '-I', str(root / 'vk_android'), '-I', str(root / 'nvn'), str(root / 'vk_android/vka_memu_spv.c'), '-o', d + '/m.so'], check=True)
+        lib = C.CDLL(d + '/m.so'); L = C.create_string_buffer(65536); U = C.POINTER(C.c_uint32)
+        lib.vka_memu_cs.restype = lib.vka_memu_vs.restype = U
+        lib.vka_memu_layout_of.argtypes = [U, C.c_size_t, C.c_char_p, C.c_char_p, C.c_size_t]
+        for layout in ([64, 32, 64, 0, 1, 2, 3, 4, 5, -1, 134], [64, 32, 64, 0, 1, 2, 3, 4, 151], [64, 32, 64, 0, 1, 2, 3, 4, 151, -1, 134]):
+            r, work = self.run_jobs(self.MESH, stage='ms', local=[32, 1, 1], mesh=layout)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            w = (work / 'k.spv').read_bytes(); src = (C.c_uint32 * (len(w) // 4)).from_buffer_copy(w)
+            e0 = C.create_string_buffer(256); self.assertTrue(lib.vka_memu_layout_of(src, len(src), L, e0, 256), e0.value)
+            forms = (('cs', lambda n, err: lib.vka_memu_cs(src, C.c_size_t(len(src)), 0, C.byref(n), err, C.c_size_t(256))), ('vs', lambda n, err: lib.vka_memu_vs(L, 0, C.byref(n), err, C.c_size_t(256))))
+            for name, f in forms:
+                with self.subTest(layout=layout, form=name):
+                    n, err = C.c_size_t(), C.create_string_buffer(256)
+                    out = f(n, err); self.assertTrue(out, err.value)
+                    (work / 'c.spv').write_bytes(C.string_at(out, n.value * 4))
+                    if VAL:
+                        v = subprocess.run([VAL, '--target-env', 'vulkan1.3', str(work / 'c.spv')], capture_output=True, text=True)
+                        self.assertEqual(v.returncode, 0, v.stdout + v.stderr)
+
+    def test_mesh_shared_area(self):   # Final Fantasy VII Rebirth: 0xb800 stores and loads right after the planes (control +0x5c bytes, job mesh_shared)
+        code = program(stage(STAGE_STORE, TASK_WRITE, rb=1, imm=0x800), stage(STAGE_LOAD, TASK_WRITE, rd=2, imm=0x804), stage(STAGE_STORE, PLANES, rb=2), stage(STAGE_STORE, COUNTS, rb=RZ, imm=3))
+        job = dict(stage='ms', local=[32, 1, 1], mesh=[128, 126, 128, 0, 1, 2, 3])
+        (_, ops), _ = self.translate(code, mesh_shared=384, **job)
+        consts = {c[1]: c[2] for c in ops[43]}; arrays = {a[0]: consts.get(a[2]) for a in ops[28]}; ptrs = {p[0]: p[2] for p in ops[32] if p[1] == 4}
+        self.assertIn(96 + 1, [arrays.get(ptrs[v[0]]) for v in ops[OP_VARIABLE] if v[2] == 4])
+        self.refused(code, 'without a shared area', **job)
+
     def test_mesh_primitive_id(self):
         BUILTIN_PRIMITIVE_ID = 7
         code = program(stage(STAGE_LOAD, HEADER, rd=1), stage(STAGE_STORE, PLANES, rb=1), stage(STAGE_STORE, PLANES, rb=1, imm=2 * 4 * 0x80), stage(STAGE_STORE, COUNTS, rb=1, imm=3))

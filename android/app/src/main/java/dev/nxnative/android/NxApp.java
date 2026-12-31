@@ -25,7 +25,7 @@ public final class NxApp extends Application {
         PickedNup.install(this);
         ShaderLibs.appFiles = getExternalFilesDir(null);   // where the games' temporary folders are: the shader layer's fallback (ShaderLibs.layerWritable)
         Readiness.minSdk = BuildConfig.NX_MIN_SDK;
-        UpdateCheck.android12 = BuildConfig.NX_MIN_SDK < 33 && "standard".equals(BuildConfig.NX_FLAVOR);   // Mali and Legacy are Android 10 builds by flavor, not the android12 asset
+        UpdateCheck.android12 = false;   // every flavor takes its own plain asset: Standard itself installs on Android 12 now
         if (!"standard".equals(BuildConfig.NX_FLAVOR)) UpdateCheck.flavor.add(BuildConfig.NX_FLAVOR);   // Cherry flavors: updates stay in this flavor
         if (!BuildConfig.NX_SPOOF.isEmpty()) UpdateCheck.flavor.add(BuildConfig.NX_SPOOF);
         // 353 (issues 40, 43): the bn_* colour lists name ?attr/pn* (res/color*/bn_*.xml), which the manifest's Theme.DeviceDefault lacks. A colour read through the

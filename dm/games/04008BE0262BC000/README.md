@@ -62,3 +62,7 @@ Uncapped Sector 0 standing still on Apple M6 (16 GB, macOS 27.3, `DM_FPS_TARGET=
 ## Open
 
 - Areas beyond Sector 0, final Mac `.app` packaging, and iOS build/device testing remain unverified.
+
+## Status in this port
+
+- 2026-12-30: the task / mesh programs, the 128 bindings a stage and the material texture reads are in the translator and the library format. Not run on a phone here.

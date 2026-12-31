@@ -82,7 +82,7 @@ static inline int vkpg_cap_default(int turnip) { return turnip ? 1 : VKPG_CAP; }
 // done: prewarm threads started / finished; held_ns: how long it has held; limit_s: DM_VK_PREPARE_MAX_S (0 none: this fork's default, upstream's is 90, so that play
 // never starts with the list unfinished); stalled: the prewarm threads wait for memory maps that do not come back (vkpg_spec_stalled with no build allowed), so nothing
 // more gets made while the game waits; lost: the device is lost (vka_hung). Every way out but the limit is a state in which waiting cannot make anything more
-enum { VKPG_HOLD_ON = 0, VKPG_HOLD_OFF, VKPG_HOLD_DONE, VKPG_HOLD_LOST, VKPG_HOLD_STALLED, VKPG_HOLD_LIMIT };
+enum { VKPG_HOLD_ON = 0, VKPG_HOLD_OFF, VKPG_HOLD_DONE, VKPG_HOLD_LOST, VKPG_HOLD_STALLED, VKPG_HOLD_LIMIT, VKPG_HOLD_IDLE };
 // The boot hold's time left (nxhost_pso_prepare_status): from the pace of its current step, a moving average over about VKPG_ETA_TAU_S that starts again when the step
 // changes. The steps go at very different paces (recorded keys mostly from the driver's cache, .heavy predictions one at a time at a second or more each), so the
 // pace of the whole hold so far promised far too little at its end. -1 until the step has run VKPG_ETA_MIN_S. Start with step -1
@@ -95,6 +95,13 @@ static inline int vkpg_eta_left(vkpg_eta *e, int step, double s, uint32_t done, 
         e->rate = e->rate > 0 ? e->rate + a * (r - e->rate) : r; e->t = s; e->done = done;
     }
     return e->rate > 0 && s - e->t0 >= VKPG_ETA_MIN_S && done < total ? (int)((total - done) / e->rate + 0.5) : -1;
+}
+// How long the boot hold has checked nothing (Cherry issue #67: Ocarina of Time on PanVK stood at 2,093 of 5,596 keys, "1352 min left", with no way on but Skip). done: every
+// step's checked count together; frozen: the app is in the background (its compiles pause: that time does not count). Seconds since the count last moved. Start with {0}
+typedef struct { uint64_t t; uint32_t done; } vkpg_idle;
+static inline uint32_t vkpg_idle_s(vkpg_idle *w, uint32_t done, int frozen, uint64_t now_ns) {
+    if (!w->t || done != w->done || frozen || now_ns < w->t) { w->t = now_ns; w->done = done; }
+    return (uint32_t)((now_ns - w->t) / 1000000000ull);
 }
 static inline int vkpg_hold(int on, int threads, int done, uint64_t held_ns, int limit_s, int stalled, int lost) {
     if (!on) return VKPG_HOLD_OFF;

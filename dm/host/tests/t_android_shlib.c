@@ -350,6 +350,8 @@ static void test_walk(void) {
     uint32_t g[3], g200[3], c00; memcpy(g, d + DMSH_C0_DISPATCH_NVN2, 12); memcpy(g200, d + DMSH_C0_DISPATCH, 12); memcpy(&c00, d, 4);
     CHECK(g[0] == 3 && g[1] == 4 && g[2] == 5 && g200[0] == 3 && g200[2] == 5 && c00 == 0, "NVN2 compute: counts at c0 + 4 and 0x200, c0 + 0 stays 0: %u,%u,%u", g[0], g[1], g[2]);
     vka_drv_fill(&s, 1, 0, 0, d); memcpy(g, d + DMSH_C0_DISPATCH_NVN2, 12); CHECK(!memcmp(g, zero12, 12), "NVN2 pixel stage: no counts at c0 + 4");
+    CHECK(d[DMSH_C0_SAMPLE_TABLE] == (0x26 ^ 0x88) && d[DMSH_C0_SAMPLE_TABLE + 3] == (0xEA ^ 0x88), "NVN2: 4-sample table signed from the centre");
+    { uint32_t n0 = s.samples; s.samples = 1; vka_drv_fill(&s, 1, 0, 0, d); CHECK(d[DMSH_C0_SAMPLE_TABLE] == 0, "NVN2: one sample is the pixel centre"); s.nvn2 = 0; vka_drv_fill(&s, 1, 0, 0, d); CHECK(d[DMSH_C0_SAMPLE_TABLE] == 0x88, "NVN1: one sample keeps the corner form"); s.samples = n0; }
     s.nvn2 = 0;
     vka_drv_fill(&s, 1, 2, 0, d);
     uint32_t w; memcpy(&w, d + DMSH_C2_TEX + 8, 4); CHECK(w == (7 | 3u << 20), "c2 combined slot 1");

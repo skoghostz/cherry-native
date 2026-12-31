@@ -447,6 +447,12 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
 
             bool modified = false;
 
+            // nxnative: the two-source ShuffleXor (no segment mask: AMatch, the SHFL.BFLY helper on a wide host subgroup) is no FSWZADD
+            if (operation.SourcesCount != 3)
+            {
+                return false;
+            }
+
             Operand src2 = operation.GetSource(1);
             Operand src3 = operation.GetSource(2);
 

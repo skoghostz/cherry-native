@@ -404,10 +404,11 @@ void vka_draw_sub_begin(VkCommandBuffer cb, unsigned slot) {
     for (int i = 0; i < g_ndp[g_slot]; i++) vk.vkResetDescriptorPool(V.dev, g_dp[g_slot][i], 0);   // the slot's last submission is done (mtl_sub_begin waited for it)
     g_cur_dp[g_slot] = 0;
     vka_pso_save(0);
-    static int ph; VkImageView placeholder(uint8_t dim, int storage);
-    if (!ph && statics()) {   // the placeholders are made here, outside any pass (their first use records a clear): for a device without null descriptors, and for sets (set_no_nulls)
-        ph = 1; static const uint8_t dims[] = {1, 2, 3, 1 | DMSH_VK_DIM_ARRAY, 3 | DMSH_VK_DIM_ARRAY};
-        for (size_t i = 0; i < sizeof dims; i++) for (int c = 0; c < 3; c++) placeholder(dims[i] | (c == 1 ? DMSH_VK_DIM_SINT : c == 2 ? DMSH_VK_DIM_UINT : 0), 0);
+    static int ph; VkImageView placeholder(uint8_t dim, int storage);   // ph: -1 all made; else the submissions until they are asked for (again: 3DECKER-NX, one that failed was given up for the run)
+    if (ph > 0) ph--;
+    else if (!ph && statics()) {   // the placeholders are made here, outside any pass (their first use records a clear): for a device without null descriptors, and for sets (set_no_nulls)
+        ph = -1; static const uint8_t dims[] = {1, 2, 3, 1 | DMSH_VK_DIM_ARRAY, 3 | DMSH_VK_DIM_ARRAY};
+        for (size_t i = 0; i < sizeof dims; i++) for (int c = 0; c < 3; c++) if (!placeholder(dims[i] | (c == 1 ? DMSH_VK_DIM_SINT : c == 2 ? DMSH_VK_DIM_UINT : 0), 0)) ph = 64;
     }
 }
 static VkDescriptorSet set_alloc(VkDescriptorSetLayout l) {
@@ -429,6 +430,8 @@ static VkDescriptorSet set_alloc(VkDescriptorSetLayout l) {
         g_cur_dp[g_slot]++;
     }
 }
+
+VkDescriptorSet vka_desc_set_sub(VkDescriptorSetLayout l) { return set_alloc(l); }   // a set that lives until the slot's submission is done (vka_bc_gpu.c); replay thread
 
 // ---------- The render pass ----------
 static struct {
@@ -650,7 +653,9 @@ static VkFramebuffer fb_obtain(const fbkey *k) {   // (the recording thread only
     VkFramebufferAttachmentImageInfo ai[9];
     for (uint32_t a = 0; a < k->na; a++) ai[a] = (VkFramebufferAttachmentImageInfo){VK_STRUCTURE_TYPE_FRAMEBUFFER_ATTACHMENT_IMAGE_INFO, NULL, k->a[a].fl, k->a[a].u, k->a[a].w, k->a[a].h, k->a[a].nl, k->a[a].nvf, k->a[a].vf};
     VkFramebufferAttachmentsCreateInfo fa = {VK_STRUCTURE_TYPE_FRAMEBUFFER_ATTACHMENTS_CREATE_INFO, NULL, k->na, ai};
-    VkFramebufferCreateInfo ci = {VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO, .pNext = &fa, .flags = VK_FRAMEBUFFER_CREATE_IMAGELESS_BIT, .renderPass = k->rp, .attachmentCount = k->na,
+    // A pass without attachments (a geometry or vertex stage that only writes buffers: The Witcher 3's signs) takes a plain framebuffer: an imageless one asks for a
+    // VkRenderPassAttachmentBeginInfo at the begin, and Mali's driver reads its count (NULL + 0x10) when there is none
+    VkFramebufferCreateInfo ci = {VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO, .pNext = k->na ? &fa : NULL, .flags = k->na ? VK_FRAMEBUFFER_CREATE_IMAGELESS_BIT : 0, .renderPass = k->rp, .attachmentCount = k->na,
                                   .width = k->w, .height = k->h, .layers = k->layers};
     VkFramebuffer fb = VK_NULL_HANDLE; VkResult e = vk.vkCreateFramebuffer(V.dev, &ci, NULL, &fb);
     if (e) { VRED_ONCE("vkCreateFramebuffer %d", e); return VK_NULL_HANDLE; }
@@ -2227,12 +2232,21 @@ static int gmem_log(VkDescriptorBufferInfo *bi) {
 }
 
 // Placeholders for unbound images when the device has no null descriptors: 1x1 images of the shapes a shader may declare, zero (float, sint and uint views)
+static VkImageView g_ph[3][7][3];
+static VkImageViewType ph_type(int d, int a) { return d == 0 ? (a ? VK_IMAGE_VIEW_TYPE_1D_ARRAY : VK_IMAGE_VIEW_TYPE_1D) : d == 2 ? VK_IMAGE_VIEW_TYPE_3D : d == 3 ? (a ? VK_IMAGE_VIEW_TYPE_CUBE_ARRAY : VK_IMAGE_VIEW_TYPE_CUBE) : a ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D; }
+// 3DECKER-NX: the placeholder of a shape if it was made (vka_draw_begin makes them all in the first submission): for the texture cache, which asks with its lock held
+VkImageView vka_placeholder_made(uint8_t dim) {
+    int d = dim & DMSH_VK_DIM_MASK; if (d < 1 || d > 3 || (dim & DMSH_VK_DIM_MS)) d = 1;
+    VkImageView v = g_ph[0][ph_type(d, (dim & DMSH_VK_DIM_ARRAY) != 0)][dim & DMSH_VK_DIM_SINT ? 1 : dim & DMSH_VK_DIM_UINT ? 2 : 0];
+    for (int i = 0; !v && i < 21; i++) v = g_ph[0][i / 3][i % 3];   // that one could not be made: any other, a view that lives
+    return v;
+}
 VkImageView placeholder(uint8_t dim, int storage) {
-    static vka_img *images[3][3]; static VkImageView cache[3][7][3];   // PEANUTS: shape and numeric class each own their image
+    static vka_img *images[3][3];   // PEANUTS: shape and numeric class each own their image
     int cls = dim & DMSH_VK_DIM_SINT ? 1 : dim & DMSH_VK_DIM_UINT ? 2 : 0, d = dim & DMSH_VK_DIM_MASK, a = (dim & DMSH_VK_DIM_ARRAY) != 0;
     if ((dim & DMSH_VK_DIM_MS) || d == 0) return VK_NULL_HANDLE;   // 1D shapes: the replay makes no 1D images (vka_tex.c img_create) and the translator declares none
-    VkImageViewType vt = d == 0 ? (a ? VK_IMAGE_VIEW_TYPE_1D_ARRAY : VK_IMAGE_VIEW_TYPE_1D) : d == 2 ? VK_IMAGE_VIEW_TYPE_3D : d == 3 ? (a ? VK_IMAGE_VIEW_TYPE_CUBE_ARRAY : VK_IMAGE_VIEW_TYPE_CUBE) : a ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D;
-    if (cache[storage][vt][cls]) return cache[storage][vt][cls];
+    VkImageViewType vt = ph_type(d, a);
+    if (g_ph[storage][vt][cls]) return g_ph[storage][vt][cls];
     // PEANUTS begin: an integer placeholder must have an integer image from its first use.
     // A shared RGBA8 image has only its UNORM/sRGB formats in the UBWC list; asking for SINT/UINT views
     // fell back to UNORM on Qualcomm's driver. Unbound descriptors must read typed zero without learning formats.
@@ -2246,11 +2260,12 @@ VkImageView placeholder(uint8_t dim, int storage) {
         nvn_tex_layout(&tt->d, &tt->L); tt->serial = nvn_new_serial();
         *pim = vka_tex_get(tt, g_cb);
         if (!*pim) return VK_NULL_HANDLE;
+        vka_tex_ref(*pim);   // 3DECKER-NX: held for good: its views stay in g_ph and in descriptors, and the image cache evicts what no texture has used for some frames
     }
     // PEANUTS end
     static const VkFormat f[3] = {VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R8G8B8A8_SINT, VK_FORMAT_R8G8B8A8_UINT};
     uint32_t na = vt == VK_IMAGE_VIEW_TYPE_CUBE || vt == VK_IMAGE_VIEW_TYPE_CUBE_ARRAY ? 6 : vt == VK_IMAGE_VIEW_TYPE_2D_ARRAY || vt == VK_IMAGE_VIEW_TYPE_1D_ARRAY ? (*pim)->layers : 1;
-    return cache[storage][vt][cls] = vka_view(*pim, f[cls], vt, VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, na, NULL);
+    return g_ph[storage][vt][cls] = vka_view(*pim, f[cls], vt, VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, na, NULL);
 }
 
 // Where a draw's CPU time goes: the virtual counter at each phase boundary of vka_draw, in the draws timed (every draw with DM_VK_PROF=1, logged with the replay statistics;
@@ -2826,6 +2841,10 @@ static void tex_masks(vka_shader *const sh[VKA_NSTAGE], uint64_t tu[5], uint64_t
 // are the same word for word skips its push. Pushed descriptors stay bound across draws and pipeline binds while the layout stays
 // the same (Vulkan's pipeline layout compatibility); a new command buffer or a set bound in their place forgets them (vka_dyn_invalidate, bind_sets)
 static struct { uint64_t *w; size_t n, cap; } g_pd[2];
+// 3DECKER-NX: the decoders of the textures (vka_bc_gpu.c, vka_astc_gpu.c) push two buffers of their own through another layout. Recorded between the game's dispatches (a pass that
+// drew a compressed texture's blocks: bcrt_flush; a copy; a texture given back from ASTC) they left push_same with a set that is no longer bound: the next dispatch with the same
+// descriptors was skipped its push, or pushed only what changed, and ran on the decoder's buffers. Most uploads record in a command buffer of their own: nothing is lost there
+void vka_dyn_push_lost(VkCommandBuffer cb) { if (cb == g_cb) g_pd[1].n = 0; }
 static uint64_t g_pd_skip, g_pd_push, g_pd_skip_all, g_pd_push_all, g_pd_delta_w, g_pd_delta_all;
 // The replay statistics' line: driver segments bound again (DM_VK_DRV_MEMO) and pushes skipped since the last line
 void vka_drv_memo_stats(char *b, size_t n) {
@@ -4346,11 +4365,13 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
     int warm = !p && vka_pso_last_pending();   // PEANUTS: being made in the background, not refused (g_skip_warm)
     // PEANUTS begin: with DM_VK_PSO_ASYNC a pipeline the cache lacks is made in the background and its draws skipped until then. Not the draws whose result the game
     // keeps (vka_psosync.h vkps_why: a draw into a target of at most 64x64 of the game's pixels, or 128x128 a layer for a layered one, a draw that writes memory
-    // or runs with the rasterizer off): theirs is made now, on the frame path (Super Mario Odyssey stayed black for a whole first run). Looked at only when a
+    // or runs with the rasterizer off, a draw into a block-compressed target drawn through its shadow and copied back at the pass end, a material tile): theirs is made now, on the
+    // frame path (Super Mario Odyssey stayed black for a whole first run; Mario Golf: Super Rush kept a black Mii face). Looked at only when a
     // pipeline is missing. A fixed rule, no switch
     if (!p && !mesh) {
         float rf = R.rsf > 0.f ? R.rsf : 1.f;   // (the target in the game's own pixels: DM_RES_SCALE)
-        vkps_draw q = {.writes = d->rast_discard || draw_writes(sh, d), .w = (uint32_t)(R.full_w / rf + 0.5f), .h = (uint32_t)(R.full_h / rf + 0.5f), .layers = R.layers};
+        vkps_draw q = {.writes = d->rast_discard || draw_writes(sh, d), .w = (uint32_t)(R.full_w / rf + 0.5f), .h = (uint32_t)(R.full_h / rf + 0.5f), .layers = R.layers, .key = &k};
+        for (int i = 0; i < R.nbc && !q.copyback; i++) if (!R.bc[i].zb) q.copyback = 1;   // (bcrt_attach's shadow, copied back by bcrt_flush; zrt_attach's staging buffer zb is not this kind)
         int why = vkps_why(&q);
         if (why) { p = vka_gfx_pipeline_now(sh, why, ind != 0 || mdi != 0 ? -1 : (long long)(dw ? dw->count : di->count), q.w, q.h); warm = 0; }   // (none now: refused)
     }
@@ -5118,7 +5139,7 @@ void vka_dispatch(vka_dstate *d, const p_dispatch *dp) {
         return;
     }
     vka_layout lay; if (!vka_layout_of(sh, 1, &lay)) SKIP("dispatch skipped: no pipeline layout");
-    int may_skip = !vkps_single_buffer_writer(sh[5]->e, sh[5]->b, dp->x, dp->y, dp->z, dp->ind);
+    int may_skip = !vkps_single_buffer_writer(sh[5]->e, sh[5]->b, dp->x, dp->y, dp->z, dp->ind) && !vkps_small_image_writer(sh[5]->e, sh[5]->b, dp->x, dp->y, dp->z, dp->ind);
     VkPipeline p = vka_cs_pipeline_frame(sh[5], &lay, may_skip);   // (VK_NULL_HANDLE while being made in the background, DM_VK_CS_ASYNC: the dispatch skipped)
     if (vka_nan_on()) vka_tex_watch_dispatch(sh[5]->key);
     if (!p) { g_skipped++; if (vka_pso_last_pending()) g_skip_warm++; else g_skip_dev[VKS_PIPELINE]++; return; }   // PEANUTS: g_skip_warm

@@ -71,7 +71,8 @@ int vka_spv_img_pool_src(const uint32_t *w, size_t nw, uint32_t pool_set, uint32
 // alpha_spec: the SpecId of the alpha test's function (DMSH_VK_SPEC_ALPHA_FUNC). A malloc'd copy (*out_nw words; *sites the reads given code; *early 0 no mode added,
 // 1 added and right for every pipeline without alpha to coverage, 2 added and right only with the alpha test off too); NULL with err empty when the module reads no pool,
 // NULL with the reason in err when it cannot take the code (the module is then used as it is: its pool reads report nothing)
-enum { VKA_PFB_VTX_STORES = 1, VKA_PFB_EARLY = 2 };
+// VKA_PFB_EARLY_STORE (with VKA_PFB_EARLY): a pixel shader's own stores to memory may move with its tests too, also in a module without a pool read (after Swap2-Native 80d7f77, MIT)
+enum { VKA_PFB_VTX_STORES = 1, VKA_PFB_EARLY = 2, VKA_PFB_EARLY_STORE = 4 };
 uint32_t *vka_spv_pool_fb(const uint32_t *w, size_t nw, uint32_t set, uint32_t tex_binding, uint32_t fb_set, uint32_t fb_binding, unsigned flags, uint32_t alpha_spec, size_t *out_nw, int *sites, int *early, char *err, size_t errn);
 // A pixel shader's user inputs moved to other locations, or made constant, for another earlier stage than its own (vka_spvpatch.c vka_spv_input_remap): the input at location
 // L < 16 moves to nibble L of map, or with nibble 0xf becomes a Private (0, 0, 0, 1). A malloc'd copy (*out_nw words; *moved / *consts the original locations of each kind);
@@ -88,9 +89,41 @@ uint32_t *vka_spv_rawload(const uint32_t *w, size_t nw, int mode, size_t *out_nw
 // without shaderInt64. A malloc'd copy (*out_nw words, *sites the pointers made); NULL with err empty when the module declares no Int64, NULL with the reason in err
 // when it uses a 64-bit integer for anything else
 uint32_t *vka_spv_i64_ptr(const uint32_t *w, size_t nw, size_t *out_nw, int *sites, char *err, size_t errn);
-// A compute module's loops each made to leave at their merge once the invocation has taken limit back edges, and to report that to bit (slot & 31) of word report_word +
-// (slot >> 5) of the storage buffer at fb_set / fb_binding (DM_VK_LOOP_GUARD, vka_spvpatch.c vka_spv_loop_guard). A malloc'd copy (*out_nw words, *loops the loops); NULL with err
-// empty when the module is not compute or has no loop, NULL with the reason in err when it cannot be rewritten
-uint32_t *vka_spv_loop_guard(const uint32_t *w, size_t nw, uint32_t limit, uint32_t slot, uint32_t report_word, uint32_t fb_set, uint32_t fb_binding, size_t *out_nw, int *loops, char *err, size_t errn);
+// A compute module whose loops leave after a number of turns (vka_spvpatch.c vka_spv_loop_guard, DM_VK_LOOP_GUARD): limit = the back edges an invocation takes in a function's
+// loops without barriers, blimit = those of one run of a loop with a barrier in it, btotal = those of all such loops together. An invocation that met a limit sets bit (slot & 31) of word report_word + (slot >> 5) of the
+// storage buffer at set fb_set binding fb_binding, and with site_word != 0 the bits of the loops that met it into that word. A malloc'd copy (*out_nw words; *loops the loops, *barrier_loops those with a barrier); NULL with err empty: nothing to do
+uint32_t *vka_spv_loop_guard(const uint32_t *w, size_t nw, uint32_t limit, uint32_t blimit, uint32_t btotal, uint32_t slot, uint32_t report_word, uint32_t site_word, uint32_t fb_set, uint32_t fb_binding,
+                             size_t *out_nw, int *loops, int *barrier_loops, char *err, size_t errn);
 // Remove the translator's unused trailing CullDistance from per-vertex blocks in place. Returns the new word count, unchanged if it may be read or written.
 size_t vka_spv_trim_cull(uint32_t *w, size_t nw);
+
+// Phase 3: Geometry-Shader emulation of PerVertexKHR + BaryCoordKHR on devices without VK_KHR_fragment_shader_barycentric (e.g., Adreno 725 Turnip).
+typedef struct {
+    uint32_t out_mask;
+    uint8_t  out_kind[32];   // 0=none, 1=float, 2=sint, 3=uint
+    uint8_t  out_comps[32];  // 1..4
+    uint8_t  has_psize;
+    uint8_t  clip_len;
+    uint8_t  cull_len;
+    uint8_t  has_layer;
+    uint8_t  has_vpindex;
+} vka_vs_out_sig;
+int vka_spv_vs_outs(const uint32_t *w, size_t nw, vka_vs_out_sig *out);
+
+typedef struct {
+    uint32_t in_mask;        // ordinary (non-PerVertex) FS input locations
+    uint32_t pv_mask;        // original PerVertexKHR FS input locations
+    uint8_t  pv_loc[32][3];  // assigned Flat FS input locations for vertex 0, 1, 2 of each L in pv_mask
+    uint8_t  pv_kind[32];    // 1=float, 2=sint, 3=uint
+    uint8_t  pv_comps[32];   // 1..4
+    uint8_t  in_kind[32];    // 1=float, 2=sint, 3=uint
+    uint8_t  in_comps[32];   // 1..4
+    uint8_t  bary_persp;     // 1 if BaryCoordKHR used
+    uint8_t  bary_nopersp;   // 1 if BaryCoordNoPerspKHR used
+    uint8_t  bary_loc_p;     // assigned smooth vec3 location
+    uint8_t  bary_loc_np;    // assigned NoPerspective vec3 location
+    uint8_t  active;         // 1 if GS barycentric emulation is needed
+} vka_bary_gs_info;
+uint32_t *vka_spv_sampled_nonuniform(const uint32_t *w, size_t nw, uint64_t binding_bits, size_t *out_nw);   // NULL: nothing to mark
+uint32_t *vka_spv_bary_to_gs(const uint32_t *w, size_t nw, uint32_t max_locs, vka_bary_gs_info *info, size_t *out_nw, char *err, size_t errn);
+uint32_t *vka_spv_make_bary_gs(const vka_vs_out_sig *vs, const vka_bary_gs_info *fs, size_t *out_nw, char *err, size_t errn);

@@ -2202,3 +2202,32 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
 - **Fix:** `shader_seed.py` also reads the archive's add-ons (`addon_files`) and the BNSH in main when the list names them.
 - **Check:** `python3 dm/tools/tests/test_shader_seed.py`.
 - **Found on:** Super Mario Party Jamboree + Jamboree TV (upstream). Ported 2026-12-19, not yet checked on a phone.
+
+### Work queue between subgroups never drains (GPU reset)
+
+- **Symptom:** (Android) the GPU is reset (`VK_ERROR_DEVICE_LOST`) in the first 3D scene.
+- **Cause:** two cluster culling compute shaders pass work through a ring in a storage buffer with relaxed atomics. On other GPUs a lane can see the count before the slot is written and wait on it for good.
+- **Fix:** `vk_android_spv.py` finds such a queue by its atomics (`find_persistent_queue`), gives them acquire / release order with a barrier after each slot access, and caps the module's loops without a barrier at 4,096 turns, a guard against the reset. After pragmata-android-lab.
+- **Found on:** [PRAGMATA](../../dm/games/0400C76024710000/README.md), shaders `251426e9d44fd558` and `12a52b683eec95c1`. We do not have the game: not run.
+
+### Task and mesh programs with stage memory modes 0x8800, 0xb800 and 0xf800
+
+- **Symptom:** the library build names mesh programs without a layout or with an unknown stage memory mode, and their models are missing.
+- **Cause:** the mesh translator knew only some of the ways a program addresses its output: index bytes at a register address (0x8800), a shared area after the output planes (0xb800), and loads from its own output planes (0xf800).
+- **Fix:** general, in the translator (`InstEmitAmpereMesh.cs`, `MeshShaderInfo.cs`, `SpirvMeshEntry.cs`), after Swap2-Native 80d7f77. Test: `dm/gfx/tests/test_dmsh_ampere_mesh.py`.
+- **Open:** not run on a phone here.
+- **Found on:** [Resident Evil Requiem](../../dm/games/0400A58024718000/README.md), [Final Fantasy VII Rebirth](../../dm/games/04008BE0262BC000/README.md).
+
+### More than 64 bindings in one stage: the limit is 128
+
+- **Symptom:** `>64 bindings in one stage` in the library build, and those shaders missing.
+- **Cause:** the Vulkan library format allowed 64 bindings a stage; deferred pixel shaders of the RE Engine use more.
+- **Fix:** general: `dmsh_abi_vk.h` allows 128, and the internal job binding moved to 640 (`vka_tf.h`). Libraries are translated again.
+- **Found on:** [Resident Evil Requiem](../../dm/games/0400A58024718000/README.md) (164 shaders in a user's log).
+
+### NVN2 compute descriptor arrays can vary by invocation
+
+- **Symptom:** (Android) `texture ID n has no view of shape 0x81: it reads as unbound` for a 3D texture during a compute dispatch; a compute shader that picks a texture per invocation reads another element than the one it asked for.
+- **Cause:** the translator presents the whole mixed NVN handle table as a Vulkan descriptor array of one shape, so the replay asked for views of entries of another shape; and an index that differs between invocations was not marked `NonUniform`.
+- **Fix:** `walk_all` (`vka_draw.c`) leaves entries of another dimensionality empty at their index. `lib_words_ex` (`vka_shader.c`) marks indexed handle reads of compute shaders with `vka_spv_sampled_nonuniform` unless the index is provably uniform. No new shader library. `DM_VK_C2A_NONUNIFORM=0`: not marked. From Banana Native.
+- **Found on:** Banana Native: Fast Fusion. Here the same line in a log of [The Adventures of Elliot](../../dm/games/0400B6302227E000/README.md) (issue 22), whose scene is almost black; that this is the cause of the dark picture is not proven, and it was not run on a phone.

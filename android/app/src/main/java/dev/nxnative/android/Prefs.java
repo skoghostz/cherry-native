@@ -328,7 +328,16 @@ final class Prefs {
     static boolean steps(String titleId) { return FrameRateCaps.steps(Profile.of(titleId)); }
     /** Hold 60 fps (per game, default off), for steps games at the cap of 60: one step a frame always, where the game's own mode runs two (30 fps) after a frame its work
      *  overran. A frame that runs long then plays a little slower instead of dropping to 30 (DM_FPS_HOLD60=1 at start, Native.hold60Set while it runs) */
-    static boolean meshOff(Context c, String id) { return of(c).getInt(gameKey("mesh_replay_policy", id), 0) == 1; }   // BUILD-A item 6: unset = mesh on (the default preset is Fidelity); a player's own choice is kept
+    /** Set by the player's own switch: a preset's choice is then not looked at (meshOff) */
+    static final String MESH_PLAYER = "mesh_player";
+    /** Mesh off. Presets (Performance 60, Low End 30) turn it off to save GPU time on Adreno; on other GPUs that left Ocarina of Time's scene black (issue 67), so there only the player's own switch does */
+    static boolean meshOff(Context c, String id) { return meshOff(of(c), id, new java.io.File("/dev/kgsl-3d0").exists()); }
+    static boolean meshOff(SharedPreferences sp, String id, boolean adreno) {
+        if (sp.getInt(gameKey("mesh_replay_policy", id), 0) != 1) return false;
+        String profile = sp.getString(GameDisplay.gk(GameDisplay.K_PROFILE, id), null);
+        return adreno || sp.getBoolean(gameKey(MESH_PLAYER, id), false) || !("perf60".equals(profile) || "low30".equals(profile));
+    }
+      // BUILD-A item 6: unset = mesh on (the default preset is Fidelity); a player's own choice is kept
     static boolean fullVegetation(Context c, String titleId) { return of(c).getBoolean(gameKey("full_vegetation", titleId), Recommend.bool(rec(c, titleId, Recommend.VEGETATION), true)); }
     static void fullVegetation(Context c, String titleId, boolean on) { of(c).edit().putBoolean(gameKey("full_vegetation", titleId), on).commit(); }
     /** Advanced › 3D scene (Game settings, a game with scene_scale rows: SceneRes; before the Resolution presets, Scene resolution): the row's name, "" for Game default (the game's own palette).

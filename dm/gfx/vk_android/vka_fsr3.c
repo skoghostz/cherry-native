@@ -60,7 +60,7 @@ typedef struct { uint32_t mips, num_work_groups, work_group_offset[2], render_si
 typedef struct { VkImage img; VkDeviceMemory mem; VkImageView view, lv[16]; uint32_t levels; } f3_tex;
 typedef struct {
     f3_tex acc[2], luma[2], luma_hist[2], up[2];
-    f3_tex farthest, shading, locks, spd, farthest_mip1, dmv, ddepth, prev_depth, dreact, info, spd_atomic, lut, def_react, out;
+    f3_tex farthest, shading, locks, spd, farthest_mip1, dmv, ddepth, prev_depth, dreact, info, spd_atomic, lut, def_react, ldr, out;
     uint32_t rw, rh, uw, uh; VkFormat out_fmt;   // rw x rh: the render-size images' own size (the largest render size)
     f3_tex in[3]; VkFormat in_fmt[3];            // a dynamic resolution's inputs (colour, depth, motion) in images of that size; none for a fixed one
 } f3_res;
@@ -221,7 +221,7 @@ static f3_res *res_make(uint32_t rw, uint32_t rh, uint32_t uw, uint32_t uh, VkFo
          tex_make(&r->ddepth, VK_FORMAT_R32_SFLOAT, rw, rh, 1, 0) && tex_make(&r->prev_depth, VK_FORMAT_R32_UINT, rw, rh, 1, 0) &&
          tex_make(&r->dreact, VK_FORMAT_R8G8B8A8_UNORM, rw, rh, 1, 0) && tex_make(&r->info, VK_FORMAT_R32G32B32A32_SFLOAT, 1, 1, 1, 0) &&
          tex_make(&r->spd_atomic, VK_FORMAT_R32_UINT, 1, 1, 1, 0) && tex_make(&r->lut, VK_FORMAT_R16_SNORM, 128, 1, 1, 0) &&
-         tex_make(&r->def_react, VK_FORMAT_R8_UNORM, 1, 1, 1, 0) &&
+         tex_make(&r->def_react, VK_FORMAT_R8_UNORM, 1, 1, 1, 0) && tex_make(&r->ldr, VK_FORMAT_R16_SFLOAT, 1, 1, 1, 0) &&
          (!need_out || tex_make(&r->out, out_fmt, uw, uh, 1, VK_IMAGE_USAGE_TRANSFER_SRC_BIT));
     if (!ok) { VRED("FSR 3.1: internal images %ux%u -> %ux%u could not be made", rw, rh, uw, uh); res_free(r); return NULL; }
     r->rw = rw; r->rh = rh; r->uw = uw; r->uh = uh; r->out_fmt = out_fmt;
@@ -318,7 +318,12 @@ static void mc_report(void) {
     for (int dy = -my; dy <= my; dy++) for (int dx = -mx; dx <= mx; dx++) { float e = mc_error(was, is, dx, dy); if (e < best) { best = e; bx = dx; by = dy; } }
     const float none = mc_error(was, is, 0, 0); const int ix = (int)lroundf(tx), iy = (int)lroundf(ty);
     // Only a picture that moved, has detail and matches itself says anything: a still, flat or changed one is left out, as is a window with near and far things in it
-    if ((bx * bx + by * by < 9 && tx * tx + ty * ty < 9) || none < 0.02f * mean || best > 0.5f * none || hi - lo > 6 || (ix < 0 ? -ix : ix) > mx || (iy < 0 ? -iy : iy) > my) return;
+    const char *why = (ix < 0 ? -ix : ix) > mx || (iy < 0 ? -iy : iy) > my ? "the game's motion leaves the window" : hi - lo > 6 ? "different motions in the window" : none < 0.02f * mean || none <= 0 ? "still or flat picture"
+        : best > 0.5f * none ? "the picture matches no shift" : bx * bx + by * by < 9 && tx * tx + ty * ty < 9 ? "little motion" : NULL;
+    if (why) {   // not judged, but said: a motion that is not 0 under a still picture is a fault too
+        if (MC.lines++ < MC_LINES) VLOG("FSR 3.1 motion check: not judged (%s): the game said %.2f,%.2f texels (x from %.2f to %.2f), best shift %d,%d, difference %.4f, unmoved %.4f, mean %.4f", why, tx, ty, lo, hi, bx, by, best, none, mean);
+        return;
+    }
     const float told = mc_error(was, is, ix, iy), ex = tx - (float)bx, ey = ty - (float)by; const int wrong = ex * ex + ey * ey > 6.25f && told > 1.5f * best;
     MC.n++; MC.bad += wrong;
     if (MC.lines++ < MC_LINES) VLOG("FSR 3.1 motion check: the picture moved %d,%d texels, the game said %.1f,%.1f: %s (difference %.4f, by the game's motion %.4f, unmoved %.4f; wrong %u of %u)",
@@ -333,7 +338,12 @@ static void mc_step(VkCommandBuffer cb, const f3_res *R, int p, uint32_t rw, uin
     else if (MC.step == 0 && F.evals % 60 == 0) { MC.rw = rw; MC.rh = rh; mc_copy(cb, R->luma[p].img, 0); MC.step = 1; }
 }
 
-int vka_dlss_fsr3(VkCommandBuffer cb, vka_img *src, VkFormat sfmt, vka_img *dst, int enc, vka_img *depth, vka_img *motion, const p_dlss_t2t *o) {
+// FSR averages colours squeezed by c / (1 + max(c)), after multiplying them by its exposure. DLSS does that only for a game that sets NGX's IsHDR flag (1). PRAGMATA and Resident
+// Evil 4 set no flag and hand over lamps near 10, which lost much of their light; without the flag the colour is scaled down to where the squeeze is almost straight, and back
+// afterwards (Asterwake 4bead6e3). DM_VK_DLSS_LDR=0: the old way
+#define FSR3_LDR_RANGE 0.01f
+static int f3_ldr(uint32_t flags) { return !(flags & 1) && VKA_ENV("DM_VK_DLSS_LDR", 1); }
+int vka_dlss_fsr3(VkCommandBuffer cb, vka_img *src, VkFormat sfmt, vka_img *dst, int enc, vka_img *depth, vka_img *motion, const p_dlss_t2t *o, uint32_t flags) {
     const p_copy_t2t *c = &o->c;
     const NVNcopyRegion *s = &c->sr, *d = &c->dr;
     if (!src || !dst || !depth || !motion || src == dst) { VRED_ONCE("FSR 3.1: the evaluation lacks %s", !depth ? "depth" : !motion ? "motion vectors" : "colour"); return 0; }
@@ -443,8 +453,8 @@ int vka_dlss_fsr3(VkCommandBuffer cb, vka_img *src, VkFormat sfmt, vka_img *dst,
     k.velocity_factor = VKA_ENVF("DM_VK_FSR3_VELOCITY", 1); k.reactiveness_scale = 1; k.shading_change_scale = 1; k.accumulation_added_per_frame = 1.f / 3; k.min_disocclusion_accumulation = VKA_ENVF("DM_VK_FSR3_DISOCC", -1.f / 3);
     memcpy(F.prev_rs, k.render_size, 8); memcpy(F.prev_us, k.upscale_size, 8); memcpy(F.prev_jitter, k.jitter, 8);
     static int said;   // in every log: what a report of a flickering picture is read against
-    if (!said++) VLOG("FSR 3.1: jitter %.3f %.3f, motion scale %.3f %.3f, pre-exposure %.3f, velocity factor %.2f, disocclusion %.2f",
-                      k.jitter[0], k.jitter[1], o->mv[0], o->mv[1], F.pre, k.velocity_factor, k.min_disocclusion_accumulation);
+    if (!said++) VLOG("FSR 3.1: depth VkFormat %d %ux%u, motion VkFormat %d %ux%u, jitter %.3f %.3f, motion scale %.3f %.3f, pre-exposure %.3f, velocity factor %.2f, disocclusion %.2f",
+                      depth->f.vk, depth->w, depth->h, motion->f.vk, motion->w, motion->h, k.jitter[0], k.jitter[1], o->mv[0], o->mv[1], F.pre, k.velocity_factor, k.min_disocclusion_accumulation);
     static int logged;
     if (logged < 3) { logged++; VLOGQ(present, "FSR 3.1 evaluation: %ux%u -> %ux%u, jitter %.3f %.3f, motion scale %.1f %.1f, reset %u, depth format %d, motion format %d",
                                      rw, rh, uw, uh, o->jitter[0], o->jitter[1], o->mv[0], o->mv[1], o->reset, depth->f.vk, motion->f.vk); }
@@ -474,6 +484,7 @@ int vka_dlss_fsr3(VkCommandBuffer cb, vka_img *src, VkFormat sfmt, vka_img *dst,
         vk.vkCmdCopyBufferToImage(cb, F.ubo, R->lut.img, VK_IMAGE_LAYOUT_GENERAL, 1, &bc);
         for (int i = 0; dyn && i < 3; i++) vka_img_barrier(cb, R->in[i].img, ins[i]->aspect, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
         for (size_t i = 0; i < n; i++) if (all[i].img && &all[i] != &R->lut && &all[i] != &R->info) clear(cb, all[i].img, 0, 0);
+        clear(cb, R->ldr.img, FSR3_LDR_RANGE, 0);
     }
     clear(cb, R->prev_depth.img, 0, 0); clear(cb, R->spd_atomic.img, 0, 0); clear(cb, R->spd.img, 0, 0);
     if (reset) { clear(cb, R->acc[p].img, 0, 0); clear(cb, R->info.img, -1, 1); }
@@ -487,7 +498,7 @@ int vka_dlss_fsr3(VkCommandBuffer cb, vka_img *src, VkFormat sfmt, vka_img *dst,
     }
     vka_barrier(cb);
 
-    VkImageView exposure = R->info.view, cur_luma = R->luma[p].view;
+    VkImageView exposure = f3_ldr(flags) ? R->ldr.view : R->info.view, cur_luma = R->luma[p].view;
 #define MIP(l) R->spd.lv[(l) < R->spd.levels ? (l) : R->spd.levels - 1]
     { VkImageView v[] = {vmv, vdep, vcol, R->dmv.view, R->ddepth.view, R->prev_depth.view, R->farthest.view, cur_luma};
       pass(cb, P_PREP, v, dc(rw, 8), dc(rh, 8), off); }

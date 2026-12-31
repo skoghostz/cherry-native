@@ -556,15 +556,7 @@ final class LibraryScanner {
         }
         for (File f : nups) if (fromInside(f, out)) return out;
         // EVOLVED: 274 §5 — a Switch 2 dump folder: its NACP icon (icon_<language>.dat, a JPEG, beside control.nacp) as the cover, kept at out (the cache) like the rest
-        if (t.base != null && t.base.file.isDirectory()) {
-            File icon = nacpIcon(t.base.file, 3);
-            Bitmap bm = icon == null ? null : BitmapFactory.decodeFile(icon.getPath());
-            if (bm != null) {
-                out.getParentFile().mkdirs();
-                try (java.io.FileOutputStream o = new java.io.FileOutputStream(out)) { bm.compress(Bitmap.CompressFormat.PNG, 100, o); keep(c, t); return out; }
-                catch (IOException e) { Log.w("peanuts", "dump icon: " + e); out.delete(); }
-            }
-        }
+        if (t.base != null && t.base.file.isDirectory() && fromFolder(t.base.file, out)) { keep(c, t); return out; }
         ImporterPort imp = ImporterPort.get();
         if (!imp.available() || !ImporterPort.ensureKeys(c)) return CoverArt.fetchOnline(c, t.titleId, t.name, out) ? out : null;   // (289 F: Nintendo's search last)
         List<Source> all = new ArrayList<>();   // the base, else the NSPs/XCIs a .nup base was made from (Title.originals), then the updates
@@ -602,6 +594,25 @@ final class LibraryScanner {
         for (File f : fs) if (f.isFile() && f.getName().startsWith("icon_") && f.getName().endsWith(".dat")) return f;
         if (depth > 0) for (File f : fs) if (f.isDirectory()) { File r = nacpIcon(f, depth - 1); if (r != null) return r; }
         return null;
+    }
+
+    /** A dump folder's own icon (beside its control.nacp) as a PNG at out; false without one */
+    private static boolean fromFolder(File dir, File out) {
+        File icon = nacpIcon(dir, 3);
+        Bitmap bm = icon == null ? null : BitmapFactory.decodeFile(icon.getPath());
+        if (bm == null) return false;
+        out.getParentFile().mkdirs();
+        try (java.io.FileOutputStream o = new java.io.FileOutputStream(out)) { bm.compress(Bitmap.CompressFormat.PNG, 100, o); return true; }
+        catch (IOException e) { Log.w("peanuts", "dump icon: " + e); out.delete(); return false; }
+    }
+
+    /** The icon of a listed game by its file alone (a .nup, also a picked one's stand-in path, or a dump folder) as files/icons/&lt;ID&gt;.png; null without one (off the main thread) */
+    static File iconOf(Context c, String titleId, File dump) {
+        File out = new File(PeanutsPrefs.iconsDir(c), titleId + ".png");
+        if (CoverArt.validOrDelete(out)) return out;
+        if (dump.isDirectory()) return fromFolder(dump, out) ? out : null;
+        try { if (NupIcon.copyPng(NupIcon.beside(dump), out)) return out; } catch (IOException | RuntimeException e) { Log.w("peanuts", "icon beside " + dump.getName() + ": " + e); }
+        return fromInside(dump, out) ? out : null;
     }
 
     /** The icon inside a .nup (NupIcon.inside: a JPEG or a PNG) as a PNG at out; false when it carries none, or one the decoder does not read */

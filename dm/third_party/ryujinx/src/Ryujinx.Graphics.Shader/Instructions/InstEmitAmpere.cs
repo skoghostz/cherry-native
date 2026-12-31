@@ -298,7 +298,20 @@ namespace Ryujinx.Graphics.Shader.Instructions
             // b12078fe3bce1273, with no push words, the three 8-byte handles it pushes at 0x10, 0x18 and 0x20, then its uniform entries
             int pushed = layout.Length > 7 ? (layout[7] + 0xf) & ~0xf : 0;
             int pb = 0x10 + push;
-            int ub = pb + pushed;
+            // Push blocks 2..7 (control +0xab..+0xb0) follow the same way, each to its own part of c[24] (Resident Evil Requiem reads up to block 7's bank in its graphics stages)
+            int cur = pb + pushed;
+            for (int k = 2; k < 8 && 6 + k < layout.Length; k++)
+            {
+                int more = (layout[6 + k] + 0xf) & ~0xf;
+                if (offset >= cur && offset < cur + more)
+                {
+                    return (24, k * 0x100 + (offset - cur));
+                }
+
+                cur += more;
+            }
+
+            int ub = cur;
             int sb = ub + 0x10 * ubos;
             int hb = sb + 0x10 * ssbos;
             int sepTextures = hb + 8 * textures;

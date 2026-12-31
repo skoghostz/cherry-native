@@ -140,7 +140,7 @@ final class GameDisplay {
         String line = ResScale.line(s1Factor(sp, id)); if (line != null && !(id != null && id.startsWith("04"))) out.add(line);   // 327: no host scale on Switch 2 (it cost more than it saved below 1x; the factor is the window size there, env())   // 326: no host scale below 1x on Switch 2 (plan(): it cost more than it saved)
         // 317: each engine its own upscaler lines. Switch 1 (Peanuts' host) reads DM_VK_FSR / DM_VK_PRESENT_SGSR and never DM_VK_PRESENT_SCALE (its FSR choice was lost
         // and the picture only stretched); Switch 2 reads DM_VK_PRESENT_SCALE. Both: DM_VK_FSR_SHARP (the FSR sharpness row), and the game's own upscaler as FSR 1 (NDSR 2)
-        String up = s1Upscaler(sp, id); float sh = sp.getFloat(gk("ndsr_sharp", id), sp.getFloat("ndsr_sharp", 0.25f));
+        String up = s1Upscaler(sp, id); float sh = GameUpscaler.presentSharp(sp, id);
         if (id != null && id.startsWith("01")) { out.add("DM_VK_FSR=" + ("fsr1".equals(up) ? 1 : 0)); out.add("DM_VK_PRESENT_SGSR=" + ("sgsr1".equals(up) ? 1 : 0)); out.add("DM_VK_PRESENT_FXAA=" + ("fxaa".equals(up) ? 1 : 0)); }   // 324: FXAA, the cheap present pass
         else out.add("DM_VK_PRESENT_SCALE=" + up);
         out.add("DM_VK_FSR_SHARP=" + sh); out.add("DM_VK_NDSR=2"); out.add("DM_VK_NDSR_SHARP=" + sh);
@@ -370,7 +370,7 @@ final class GameDisplay {
         SharedPreferences.Editor pe = sp.edit(); if (p.mode != null) pe.putString(gk(K_MODE, id), p.mode);
         pe.putString(gk(K_FACTOR, id), p.factor).putString(gk(K_UPSCALER, id), p.upscaler)
                 .putInt(gk(K_VRS, id), p.vrs).putString(gk(K_COVER, id), p.cover).putBoolean(gk(K_UPSCALER_MANUAL, id), true).putBoolean(gk(K_MIGRATED_273, id), true)
-                .putInt(gk("mesh_replay_policy", id), p.meshOff ? 1 : 0).putInt(gk("fps_cap", id), p.cap)
+                .putInt(gk("mesh_replay_policy", id), p.meshOff ? 1 : 0).remove(gk(Prefs.MESH_PLAYER, id)).putInt(gk("fps_cap", id), p.cap)
                 .putBoolean(gk("hold60", id), p.hold60).putBoolean(gk("full_vegetation", id), p.vegetation)
                 .putBoolean(gk("ram_saver", id), p.ramSaver).putBoolean(gk("ram_saver_strong", id), false).putBoolean(gk(K_MIGRATED, id), true)
                 .putString(gk(K_PROFILE, id), p == PERFORMANCE_60 ? "perf60" : p == LOW_END_30 ? "low30" : "fid30").commit();
@@ -522,7 +522,7 @@ final class GameDisplay {
 
     /** 317: FSR sharpness (RCAS stops, GameUpscaler.SHARPS), the game's own: DM_VK_FSR_SHARP and DM_VK_NDSR_SHARP at the next start, on both consoles */
     static void sharpRow(Context a, String id, java.util.function.Consumer<Ui.Setting> picture, Runnable done) {
-        SharedPreferences sp = Prefs.of(a); float cur = sp.getFloat(gk("ndsr_sharp", id), sp.getFloat("ndsr_sharp", 0.25f));
+        SharedPreferences sp = Prefs.of(a); float cur = GameUpscaler.presentSharp(sp, id);
         int ci = 0; for (int i = 0; i < GameUpscaler.SHARPS.length; i++) if (GameUpscaler.SHARPS[i] == cur) ci = i; final int sel = ci;
         picture.accept(new Ui.Setting(a, "🔆", Tx.s(R.string.common_fsr_sharpness), v -> choose(a, Tx.s(R.string.common_fsr_sharpness), GameUpscaler.SHARP_NAMES, sel, w -> { sp.edit().putFloat(gk("ndsr_sharp", id), GameUpscaler.SHARPS[w]).commit(); done.run(); }))
                 .value(GameUpscaler.SHARP_NAMES[sel]).chevron(a));

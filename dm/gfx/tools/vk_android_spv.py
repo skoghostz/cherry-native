@@ -33,7 +33,7 @@ CAPS = {1: 'Shader', 2: 'Geometry', 3: 'Tessellation', 25: 'ImageGatherExtended'
         68: 'GroupNonUniformQuad', 4423: 'SubgroupBallotKHR', 4431: 'SubgroupVoteKHR', 5251: 'GeometryShaderPassthroughNV', 5254: 'ShaderViewportIndexLayerEXT',
         5255: 'ShaderViewportMaskNV', 5347: 'PhysicalStorageBufferAddresses', 5363: 'FragmentShaderSampleInterlockEXT', 5372: 'FragmentShaderShadingRateInterlockEXT',
         5378: 'FragmentShaderPixelInterlockEXT', 5379: 'DemoteToHelperInvocation', 6022: 'CooperativeMatrixKHR', 6033: 'AtomicFloat32AddEXT',
-        5016: 'Int64ImageEXT', 5013: 'ImageGatherBiasLodAMD', 5568: 'IntegerFunctions2INTEL', 5283: 'MeshShadingEXT'}
+        5016: 'Int64ImageEXT', 5013: 'ImageGatherBiasLodAMD', 5568: 'IntegerFunctions2INTEL', 5283: 'MeshShadingEXT', 5284: 'FragmentBarycentricKHR'}
 
 
 def string_at(words, i):
@@ -618,6 +618,174 @@ def per_vertex_inputs(m):
         if x is m.entry: m.ins[i] = ep; break
     m.index()
     return sorted(groups)
+
+
+def per_vertex_native(m):
+    """per_vertex_inputs with the weights kept (Cherry pull request 59, for Resident Evil 4's dark scene): LDTRAM's per-vertex inputs (dm_pv<attribute>_<vertex> at Location
+    64 + 3 L + v) become PerVertexKHR [3]T arrays at Location L and BaryCoordKHR stays. A device without VK_KHR_fragment_shader_barycentric gets the flat rewrite at load
+    (vka_shader.c bary_flatten), which is what per_vertex_inputs makes for every device. If the shader also reads Location L as an interpolated input, that input becomes a
+    Private variable set from pv[0..2] * weights (pv[0] when flat), so the location has one declaration. A profile asks for it (shader_vk_per_vertex) -> the attributes rewritten"""
+    OP_NAME_, OP_DECORATE_, OP_ACCESS_CHAIN_, OP_IN_BOUNDS_, OP_TYPE_POINTER_, OP_TYPE_FLOAT_ = 5, 71, 65, 66, 32, 22
+    OP_VTS = 142   # OpVectorTimesScalar
+    DEC_LOCATION_, DEC_FLAT, DEC_NOPERSP, DEC_CENTROID, DEC_SAMPLE = 30, 14, 13, 16, 17
+    DEC_BUILTIN_, DEC_PER_VERTEX = 11, 5285
+    CAP_BARY, BUILTIN_BARY, BUILTIN_BARY_NOPERSP = 5284, 5286, 5287
+    SC_INPUT_, SC_PRIVATE_ = 1, 6
+    if m.model != 'ps': return []
+    ins = m.io(SC_INPUT_)
+    groups = {}
+    for loc, (v, t) in ins.items():
+        if loc >= PER_VERTEX_BASE and m.names.get(v, '').startswith('dm_pv'):
+            groups.setdefault((loc - PER_VERTEX_BASE) // 3, {})[(loc - PER_VERTEX_BASE) % 3] = (v, t)
+    groups = {a: g for a, g in groups.items() if a < PER_VERTEX_BASE}
+    bary_vars = {vid: m.decos.get(vid, {}).get(DEC_BUILTIN_, [0])[0] for vid in m.interface()
+                 if m.vars.get(vid, (0, 0))[1] == SC_INPUT_ and m.decos.get(vid, {}).get(DEC_BUILTIN_) in ([BUILTIN_BARY], [BUILTIN_BARY_NOPERSP])}
+    if not groups and not bary_vars: return []
+
+    # Ensure FragmentBarycentricKHR capability and SPV_KHR_fragment_shader_barycentric extension are present.
+    if CAP_BARY not in m.caps:
+        ci = next((k for k, y in enumerate(m.ins) if y[0] & 0xffff != OP_CAPABILITY), 0)
+        m.ins.insert(ci, [2 << 16 | OP_CAPABILITY, CAP_BARY])
+        m.caps.append(CAP_BARY)
+    ext_name = 'SPV_KHR_fragment_shader_barycentric'
+    if ext_name not in m.exts:
+        ei = next((k for k, y in enumerate(m.ins) if y[0] & 0xffff not in (OP_CAPABILITY, OP_EXTENSION)), 0)
+        ext_w = lit_string(ext_name)
+        m.ins.insert(ei, [(1 + len(ext_w)) << 16 | OP_EXTENSION, *ext_w])
+        m.exts.append(ext_name)
+
+    u32 = m.find_type(OP_TYPE_INT, 32, 0) or m.add_type(OP_TYPE_INT, 32, 0)
+    c_idx = [m.add_const(u32, v) for v in range(3)]
+    c_three = m.add_const(u32, 3)
+
+    # Check if any overlapping interpolated float input needs BaryCoordKHR / BaryCoordNoPerspKHR.
+    bary_by_bi = {}
+    for vid, bi in bary_vars.items(): bary_by_bi.setdefault(bi, vid)
+    new_vars = []
+    def ensure_bary(bi):
+        if bi in bary_by_bi: return bary_by_bi[bi]
+        f32 = m.find_type(OP_TYPE_FLOAT_, 32) or m.add_type(OP_TYPE_FLOAT_, 32)
+        v3 = m.add_type(OP_TYPE_VECTOR, f32, 3)
+        pv3 = m.add_type(OP_TYPE_POINTER_, SC_INPUT_, v3)
+        bv = m.new_id(); m._insert_decl([4 << 16 | OP_VARIABLE, pv3, bv, SC_INPUT_]); m.vars[bv] = (pv3, SC_INPUT_)
+        at = next(k for k, y in enumerate(m.ins) if y[0] & 0xffff == OP_DECORATE_)
+        bname = lit_string('dm_bary_np' if bi == BUILTIN_BARY_NOPERSP else 'dm_bary')
+        m.ins[at:at] = [[(2 + len(bname)) << 16 | OP_NAME_, bv, *bname], [4 << 16 | OP_DECORATE_, bv, DEC_BUILTIN_, bi]]
+        bary_by_bi[bi] = bv; new_vars.append(bv)
+        return bv
+
+    old = {}        # old dm_pv<a>_<v> var id -> (pv_arr_var, vertex_const_id, p_in_vt)
+    interp_fix = [] # (iv_var, pv_arr_var, vt, p_in_vt, bary_var_or_None) for Location a also read interpolated
+    priv_vars = set()
+    for a, g in sorted(groups.items()):
+        vt = next(iter(g.values()))[1]
+        arr_t = m.add_type(OP_TYPE_ARRAY, vt, c_three)
+        p_arr = m.add_type(OP_TYPE_POINTER_, SC_INPUT_, arr_t)
+        p_in_vt = m.add_type(OP_TYPE_POINTER_, SC_INPUT_, vt)
+        pv = m.new_id(); m._insert_decl([4 << 16 | OP_VARIABLE, p_arr, pv, SC_INPUT_]); m.vars[pv] = (p_arr, SC_INPUT_)
+        at = next(k for k, y in enumerate(m.ins) if y[0] & 0xffff == OP_DECORATE_)
+        name = lit_string(f'dm_pv{a}')
+        m.ins[at:at] = [[(2 + len(name)) << 16 | OP_NAME_, pv, *name],
+                        [4 << 16 | OP_DECORATE_, pv, DEC_LOCATION_, a],
+                        [3 << 16 | OP_DECORATE_, pv, DEC_PER_VERTEX]]
+        new_vars.append(pv)
+        for v_idx, (ov, _) in g.items(): old[ov] = (pv, c_idx[v_idx], p_in_vt)
+        if a in ins:
+            iv, ivt = ins[a]
+            if ivt == vt:
+                decs = m.decos.get(iv, {})
+                is_float = m.op(m.scalar_of(vt)) == OP_TYPE_FLOAT_
+                is_flat = DEC_FLAT in decs
+                bv = None
+                if is_float and not is_flat:
+                    bv = ensure_bary(BUILTIN_BARY_NOPERSP if DEC_NOPERSP in decs else BUILTIN_BARY)
+                interp_fix.append((iv, pv, vt, p_in_vt, bv))
+                priv_vars.add(iv)
+
+    priv_ptr_map = {}
+    def private_ptr(pt):
+        if pt not in priv_ptr_map: priv_ptr_map[pt] = m.add_type(OP_TYPE_POINTER_, SC_PRIVATE_, m.pointee(pt)[1])
+        return priv_ptr_map[pt]
+
+    if priv_vars:
+        for vid in priv_vars: private_ptr(m.vars[vid][0])
+        reach = set(priv_vars)
+        for x in list(m.ins):
+            if x[0] & 0xffff in (OP_ACCESS_CHAIN_, OP_IN_BOUNDS_) and x[3] in reach:
+                reach.add(x[2]); private_ptr(x[1])
+
+    out, moved, chains = [], [], set(priv_vars)
+    for x in m.ins:
+        op = x[0] & 0xffff
+        if op == OP_VARIABLE and len(x) >= 4 and x[2] in old: continue
+        if op in (OP_NAME_, OP_DECORATE_) and x[1] in old: continue
+        if op == OP_DECORATE_ and x[1] in priv_vars and x[2] in (DEC_LOCATION_, DEC_FLAT, DEC_NOPERSP, DEC_CENTROID, DEC_SAMPLE): continue
+        if op == OP_VARIABLE and len(x) >= 4 and x[2] in priv_vars:
+            moved.append([4 << 16 | OP_VARIABLE, private_ptr(x[1]), x[2], SC_PRIVATE_]); continue
+        if op in (OP_ACCESS_CHAIN_, OP_IN_BOUNDS_):
+            if x[3] in old:
+                pv, cv, _ = old[x[3]]
+                x = [(len(x) + 1) << 16 | op, x[1], x[2], pv, cv, *x[4:]]
+            elif x[3] in chains:
+                chains.add(x[2]); x = [x[0], private_ptr(x[1]), *x[2:]]
+        elif op == OP_LOAD and x[3] in old:
+            pv, cv, p_in_vt = old[x[3]]
+            tmp = m.new_id()
+            out.append([5 << 16 | OP_ACCESS_CHAIN_, p_in_vt, tmp, pv, cv])
+            x = [x[0], x[1], x[2], tmp, *x[4:]]
+        out.append(x)
+    m.ins = out
+    for x in moved: m._insert_decl(x)
+
+    if interp_fix:
+        f32 = m.find_type(OP_TYPE_FLOAT_, 32) or m.add_type(OP_TYPE_FLOAT_, 32)
+        v3 = m.add_type(OP_TYPE_VECTOR, f32, 3)
+        init_ops = []
+        bary_loaded = {}
+        for iv, pv, vt, p_in_vt, bv in interp_fix:
+            if bv is None:
+                p0, v0 = m.new_id(), m.new_id()
+                init_ops += [[5 << 16 | OP_ACCESS_CHAIN_, p_in_vt, p0, pv, c_idx[0]],
+                             [4 << 16 | OP_LOAD, vt, v0, p0],
+                             [3 << 16 | OP_STORE, iv, v0]]
+            else:
+                if bv not in bary_loaded:
+                    bl, bx, by, bz = (m.new_id() for _ in range(4))
+                    init_ops += [[4 << 16 | OP_LOAD, v3, bl, bv],
+                                 [5 << 16 | OP_COMPOSITE_EXTRACT, f32, bx, bl, 0],
+                                 [5 << 16 | OP_COMPOSITE_EXTRACT, f32, by, bl, 1],
+                                 [5 << 16 | OP_COMPOSITE_EXTRACT, f32, bz, bl, 2]]
+                    bary_loaded[bv] = (bx, by, bz)
+                bx, by, bz = bary_loaded[bv]
+                p0, p1, p2, v0, v1, v2 = (m.new_id() for _ in range(6))
+                t0, t1, t2, s01, val = (m.new_id() for _ in range(5))
+                mul_op = OP_VTS if m.op(vt) == OP_TYPE_VECTOR else OP_FMUL
+                init_ops += [[5 << 16 | OP_ACCESS_CHAIN_, p_in_vt, p0, pv, c_idx[0]],
+                             [4 << 16 | OP_LOAD, vt, v0, p0],
+                             [5 << 16 | OP_ACCESS_CHAIN_, p_in_vt, p1, pv, c_idx[1]],
+                             [4 << 16 | OP_LOAD, vt, v1, p1],
+                             [5 << 16 | OP_ACCESS_CHAIN_, p_in_vt, p2, pv, c_idx[2]],
+                             [4 << 16 | OP_LOAD, vt, v2, p2],
+                             [5 << 16 | mul_op, vt, t0, v0, bx],
+                             [5 << 16 | mul_op, vt, t1, v1, by],
+                             [5 << 16 | mul_op, vt, t2, v2, bz],
+                             [5 << 16 | OP_FADD, vt, s01, t0, t1],
+                             [5 << 16 | OP_FADD, vt, val, s01, t2],
+                             [3 << 16 | OP_STORE, iv, val]]
+        k = first_block_insert_point(m, m.entry_function())
+        m.ins[k:k] = init_ops
+
+    m.index()
+    gone = set(old) | (priv_vars if m.header[1] < 0x10400 else set())   # before SPIR-V 1.4 an interface lists only inputs and outputs, not the variables made Private above
+    cur_iface = m.interface()
+    iface = [v for v in cur_iface if v not in gone] + [v for v in new_vars if v not in cur_iface]
+    _, k = string_at(m.entry, 3)
+    ep = m.entry[:k] + iface; ep[0] = len(ep) << 16 | (ep[0] & 0xffff)
+    for i, x in enumerate(m.ins):
+        if x is m.entry: m.ins[i] = ep; break
+    m.index()
+    return sorted(groups)
+
 
 def init_outputs(m, extra_locations=()):
     """Vertex outputs start as (0, 0, 0, 1) before the body runs, as an unwritten component reads on the hardware (dmsh_build.py vs_init); extra_locations get new
@@ -2798,3 +2966,801 @@ def hmma_lds(m, keep=None):
     m.index()
     promote_locals(m)
     return calls
+
+
+# ---------- Persistent work queues (after pragmata-android-lab) ----------
+# PRAGMATA's two cluster-culling compute shaders (251426e9d44fd558, 12a52b683eec95c1) hand work between subgroups through a ring in a storage buffer with relaxed atomics: right on
+# the Switch 2's GPU, whose caches keep the slots in order; on others a lane can see the count before the slot, spin on it for good, and the GPU is reset
+DEC_COHERENT, OP_ATOMIC_IADD, OP_ATOMIC_UMIN, OP_MEMORY_MODEL = 23, 234, 237, 14
+def order_persistent_queue(m, queue):
+    """Order an audited GLSL450 queue's ring and status atomics, preserving their scope and operands."""
+    if m.model != 'cs' or not any(x[0] & 0xffff == OP_MEMORY_MODEL and x[2] == 1 for x in m.ins):
+        raise ValueError('persistent queue ordering requires a GLSL450 compute module')
+    if not any(r['id'] == queue and r['desc'] == VK_STORAGE_BUFFER for r in m.resources()):
+        raise ValueError('persistent queue is not a storage buffer')
+
+    pointers = {queue}
+    atomics = []
+    ring = {OP_ATOMIC_COMPARE_EXCHANGE, OP_ATOMIC_UMIN}
+    supported = ring | {OP_ATOMIC_IADD, OP_ATOMIC_OR}
+
+    def const(ident):
+        return m.consts.get(ident, (None, []))[1]
+
+    for x in m.ins:
+        op = x[0] & 0xffff
+        if op in (OP_ACCESS_CHAIN, OP_IN_BOUNDS_ACCESS_CHAIN, OP_COPY_OBJECT) and x[3] in pointers:
+            pointers.add(x[2])
+        if not 227 <= op <= 242 or (x[1] if op == 228 else x[3]) not in pointers:
+            continue
+        if op not in supported:
+            raise ValueError(f'unexpected persistent queue atomic opcode {op}')
+        if const(x[4]) != [1] or const(x[5]) != [0] or (op == OP_ATOMIC_COMPARE_EXCHANGE and const(x[6]) != [0]):
+            raise ValueError('expected relaxed Device-scope queue atomics')
+        atomics.append(x)
+    if not ring <= {x[0] & 0xffff for x in atomics}:
+        raise ValueError('missing queue slot insertion or extraction')
+
+    uint = m.add_type(OP_TYPE_INT, 32, 0)
+    acquire = m.add_const(uint, 0x40 | 0x2)   # UniformMemory | Acquire
+    acq_rel = m.add_const(uint, 0x40 | 0x8)   # UniformMemory | AcquireRelease
+    for x in atomics:
+        x[5] = acq_rel
+        if x[0] & 0xffff == OP_ATOMIC_COMPARE_EXCHANGE:
+            x[6] = acquire   # Failure only reads the old slot.
+
+    if DEC_COHERENT not in m.decos.get(queue, {}):
+        at = next(i for i, x in enumerate(m.ins) if x[0] & 0xffff in (OP_DECORATE, OP_MEMBER_DECORATE))
+        m.ins.insert(at, [3 << 16 | OP_DECORATE, queue, DEC_COHERENT])
+    ring_atomics = {id(x) for x in atomics if x[0] & 0xffff in ring}
+    out = []
+    for x in m.ins:
+        out.append(x)
+        if id(x) in ring_atomics:
+            # Each participating lane completes its coherent slot access before the
+            # existing ballot can count it toward the leader's occupancy update.
+            out.append([3 << 16 | OP_MEMORY_BARRIER, x[4], acq_rel])
+    m.ins = out
+    m.index()
+    return len(atomics), len(ring_atomics)
+
+
+def find_persistent_queue(m):
+    """Detect a GLSL450 compute storage buffer whose relaxed Device-scope atomics implement a persistent work queue
+    (both slot insertion/extraction CAS/UMin and optional IAdd/Or status updates). Returns the variable id or None."""
+    if m.model != 'cs' or not any(x[0] & 0xffff == OP_MEMORY_MODEL and x[2] == 1 for x in m.ins):
+        return None
+    ring = {OP_ATOMIC_COMPARE_EXCHANGE, OP_ATOMIC_UMIN}
+    supported = ring | {OP_ATOMIC_IADD, OP_ATOMIC_OR}
+    def const(ident):
+        return m.consts.get(ident, (None, []))[1]
+    for r in m.resources():
+        if r['desc'] != VK_STORAGE_BUFFER:
+            continue
+        qid = r['id']
+        pointers = {qid}
+        ops = set()
+        ok = True
+        for x in m.ins:
+            op = x[0] & 0xffff
+            if op in (OP_ACCESS_CHAIN, OP_IN_BOUNDS_ACCESS_CHAIN, OP_COPY_OBJECT) and x[3] in pointers:
+                pointers.add(x[2])
+            if not 227 <= op <= 242 or (x[1] if op == 228 else x[3]) not in pointers:
+                continue
+            if op not in supported:
+                ok = False
+                break
+            if const(x[4]) != [1] or const(x[5]) != [0] or (op == OP_ATOMIC_COMPARE_EXCHANGE and const(x[6]) != [0]):
+                ok = False
+                break
+            ops.add(op)
+        if ok and ring <= ops:
+            return qid
+    return None
+
+
+def cap_non_barrier_loops(m, max_iters=1024):
+    """Bound non-barrier loops in a persistent-queue compute module to prevent GPU watchdog resets if a
+    work-stealing ring spin-waits or a subgroup reservation overflows on non-NVIDIA GPUs. Returns capped loop count."""
+    t_bool = m.add_type(OP_TYPE_BOOL)
+    t_u32 = m.add_type(OP_TYPE_INT, 32, 0)
+    p_fn_u32 = m.add_type(OP_TYPE_POINTER, SC_FUNCTION, t_u32)
+    c0 = m.add_const(t_u32, 0)
+    c1 = m.add_const(t_u32, 1)
+    ccap = m.add_const(t_u32, max_iters)
+    first_fn = next(i for i, x in enumerate(m.ins) if (x[0] & 0xffff) == OP_FUNCTION)
+    out = list(m.ins[:first_fn])
+    i = first_fn
+    total = 0
+    while i < len(m.ins):
+        j = i + 1
+        while j < len(m.ins) and (m.ins[j][0] & 0xffff) != OP_FUNCTION_END:
+            j += 1
+        fn = m.ins[i:j + 1]
+        i = j + 1
+        cont_to_loop = {}
+        cur_lbl = None
+        blocks = {}
+        order = []
+        for ins in fn:
+            op = ins[0] & 0xffff
+            if op == OP_LABEL:
+                cur_lbl = ins[1]
+                blocks[cur_lbl] = []
+                order.append(cur_lbl)
+            elif cur_lbl is not None:
+                blocks[cur_lbl].append(ins)
+        for lbl in order:
+            for ins in blocks[lbl]:
+                if (ins[0] & 0xffff) == OP_LOOP_MERGE:
+                    ih = order.index(lbl)
+                    im = order.index(ins[1])
+                    if not any((x[0] & 0xffff) == OP_CONTROL_BARRIER for b in order[ih:im] for x in blocks[b]):
+                        cont_to_loop[ins[2]] = (lbl, ins[1])
+        if not cont_to_loop:
+            out.extend(fn)
+            continue
+        cnt_var = m.new_id()
+        entry_lbl = order[0]
+        cur_lbl = None
+        inited = False
+        new_fn = []
+        for ins in fn:
+            op = ins[0] & 0xffff
+            if op == OP_LABEL:
+                cur_lbl = ins[1]
+                new_fn.append(ins)
+                if cur_lbl == entry_lbl:
+                    new_fn.append([4 << 16 | OP_VARIABLE, p_fn_u32, cnt_var, SC_FUNCTION])
+                continue
+            if cur_lbl == entry_lbl and not inited and op != OP_VARIABLE:
+                new_fn.append([3 << 16 | OP_STORE, cnt_var, c0])
+                inited = True
+            if cur_lbl in cont_to_loop and op in (OP_BRANCH, OP_BRANCH_CONDITIONAL):
+                hdr, merge = cont_to_loop[cur_lbl]
+                if op == OP_BRANCH_CONDITIONAL and ins[2] == hdr and ins[3] == merge:
+                    cond = ins[1]
+                elif op == OP_BRANCH and ins[1] == hdr:
+                    cond = None
+                else:
+                    new_fn.append(ins)
+                    continue
+                v_cur, v_nxt, v_ok = m.new_id(), m.new_id(), m.new_id()
+                new_fn.append([4 << 16 | OP_LOAD, t_u32, v_cur, cnt_var])
+                new_fn.append([5 << 16 | OP_IADD, t_u32, v_nxt, v_cur, c1])
+                new_fn.append([3 << 16 | OP_STORE, cnt_var, v_nxt])
+                new_fn.append([5 << 16 | OP_ULESS_THAN, t_bool, v_ok, v_nxt, ccap])
+                if cond is not None:
+                    v_and = m.new_id()
+                    new_fn.append([5 << 16 | OP_LOGICAL_AND, t_bool, v_and, cond, v_ok])
+                    new_fn.append([4 << 16 | OP_BRANCH_CONDITIONAL, v_and, hdr, merge])
+                else:
+                    new_fn.append([4 << 16 | OP_BRANCH_CONDITIONAL, v_ok, hdr, merge])
+                total += 1
+            else:
+                new_fn.append(ins)
+        out.extend(new_fn)
+    m.ins = out
+    m.index()
+    return total
+
+
+# ---- Raw loads grouped by their base (from Swap2-Native 638847860 and cbf728c2c, GPL-3.0) ----
+# Two passes over the raw load helpers' calls, run before cache_raw_loads, which handles the calls they leave. Pixel and compute shaders only
+# (vk_android_build.py): a vertex shader's go to direct_raw_loads, which needs the straight main these would break up. Their measurements, Resident Evil Requiem's
+# street on an Adreno 830 with Turnip: GPU 95.6 -> 88.0 ms (uniform_base_loads) and 91 -> 82 ms (group_raw_loads).
+# The names with rg_ are that project's versions of functions this file has in another form.
+OP_PHI, OP_TERMINATE_INVOCATION, OP_DEMOTE_TO_HELPER = 245, 4416, 5380
+
+def _cfg(body):
+    """{label: [successor labels ('exit' for a return, kill or unreachable)]}, [labels in order], {label: [instructions]}, {label: (its conditional branch's condition
+    or switch selector, or None)} of one function's body"""
+    succ, order, ins, cond, cur = {}, [], {}, {}, None
+    for x in body:
+        op = x[0] & 0xffff
+        if op == OP_LABEL: cur = x[1]; order.append(cur); succ[cur], ins[cur], cond[cur] = [], [], None; continue
+        if cur is None: continue
+        ins[cur].append(x)
+        if op == OP_BRANCH: succ[cur] = [x[1]]
+        elif op == OP_BRANCH_CONDITIONAL: succ[cur] = [x[2], x[3]]; cond[cur] = x[1]
+        elif op == OP_SWITCH: succ[cur] = [x[2]] + [x[k] for k in range(4, len(x), 2)]; cond[cur] = x[1]
+        elif op in (OP_RETURN, OP_RETURN_VALUE, OP_KILL, 255, OP_TERMINATE_INVOCATION): succ[cur] = ['exit']
+    return succ, order, ins, cond
+
+rg_NO_RESULT_OPS = {OP_STORE, OP_CONTROL_BARRIER, OP_MEMORY_BARRIER, OP_RETURN, OP_RETURN_VALUE, 246, 247, 249, 250, 251, 252, OP_FUNCTION_END}
+
+SC_PHYSICAL_STORAGE_BUFFER, CAP_PHYSICAL_STORAGE_BUFFER, LOOP_DONT_UNROLL, MA_ALIGNED_ = 5349, 5347, 0x2, 0x2
+
+GMEM_MAP_LOG2, GMEM_MAP_ENTRY_WORDS = 13, 8   # the Android host's table: vka.h VKA_GMEM_MAP_ENTRIES (1 << 13); dmsh_abi.h DMSH_GMEM_MAP_ENTRY / 4 (GmemMapEntryWords)
+
+_OPS_NONE = {0, 1, 8, 317, OP_FUNCTION, OP_FUNCTION_PARAMETER, OP_FUNCTION_END, OP_VARIABLE, OP_LABEL, OP_LOOP_MERGE, OP_SELECTION_MERGE, OP_BRANCH, OP_KILL, OP_RETURN, 255,
+             OP_EMIT_VERTEX, 219, OP_TERMINATE_INVOCATION, OP_DEMOTE_TO_HELPER, 5364, 5365}
+
+_OPS_FROM_1 = {OP_CONTROL_BARRIER, OP_MEMORY_BARRIER, 228, OP_EMIT_STREAM_VERTEX, 221, 5294, 5295}   # no result, every operand an id: barriers, OpAtomicStore, stream and mesh emits
+
+_OPS_FROM_3 = ({OP_FUNCTION_CALL, OP_IMAGE_TEXEL_POINTER, OP_ACCESS_CHAIN, OP_IN_BOUNDS_ACCESS_CHAIN, OP_PTR_ACCESS_CHAIN, 70, 77, OP_VECTOR_INSERT_DYNAMIC, OP_COMPOSITE_CONSTRUCT,
+                OP_COPY_OBJECT, 84, 86, OP_CONVERT_U_TO_PTR, OP_BITCAST, 227, OP_PHI, 365, 366} | set(range(100, 108)) | set(range(109, 118)) | set(range(126, 153))
+               | set(range(154, 158)) | set(range(164, 192)) | set(range(194, 206)) | set(range(207, 216)) | set(range(229, 243)) | set(range(333, 342)) | set(range(343, 349)))
+
+_OPS_IMAGE_MASK = {87: 5, 88: 5, 91: 5, 92: 5, 95: 5, 98: 5, 89: 6, 90: 6, 93: 6, 94: 6, 96: 6, 97: 6, 99: 4}   # image sample / fetch / gather / read / write: the image operands mask
+
+_OPS_GROUP_LITERAL = {342} | set(range(349, 365))   # OpGroupNonUniformBallotBitCount and the arithmetic group operations: word 4 is the GroupOperation literal
+
+def value_operands(x):
+    """The positions in a function-body instruction of the operands that are ids of values or pointers (types, results, labels and literals left out), so an id is
+    replaced only where it is an id: a literal (an image operands mask, a component index, an alignment) may equal one. None for an opcode this table does not know;
+    the caller then leaves the function as it is"""
+    op, n = x[0] & 0xffff, len(x)
+    if op in _OPS_FROM_3: return range(3, n)
+    if op == OP_LOAD: return (3,)
+    if op in (OP_STORE, 63): return (1, 2)   # (63: OpCopyMemory; memory operands follow)
+    if op in _OPS_NONE: return ()
+    if op in (OP_BRANCH_CONDITIONAL, OP_SWITCH, OP_RETURN_VALUE): return (1,)
+    if op == OP_EXT_INST: return range(5, n)
+    if op in (OP_COMPOSITE_EXTRACT, 68): return (3,)   # (68: OpArrayLength)
+    if op in (OP_COMPOSITE_INSERT, OP_VECTOR_SHUFFLE): return (3, 4)
+    if op in _OPS_FROM_1: return range(1, n)
+    if op in _OPS_IMAGE_MASK: return [p for p in range(1 if op == OP_IMAGE_WRITE else 3, n) if p != _OPS_IMAGE_MASK[op]]
+    if op in _OPS_GROUP_LITERAL: return [p for p in range(3, n) if p != 4]
+    return None
+
+def raw_helpers(m):
+    """The GlobalToStorage raw helpers of a module: its non-entry functions that make a physical pointer (OpConvertUToPtr) → [function id]"""
+    if CAP_PHYSICAL_STORAGE_BUFFER not in m.caps: return []
+    ent, out, cur = (m.entry_function() if m.entry else None), [], None
+    for x in m.ins:
+        op = x[0] & 0xffff
+        if op == OP_FUNCTION: cur = x[2]
+        elif op == OP_CONVERT_U_TO_PTR and cur != ent and cur not in out: out.append(cur)
+    return out
+
+def rg_dominance(blks, preds):
+    """A test dominates(a, b) for a function's blocks (blks in order, the first the entry; preds {block: its predecessors}) that answers as the maximal fixed point of
+    dom(b) = {b} | the intersection of dom(p) over b's predecessors, with dom(entry) = {entry} and dom(b) = {b} for a block without predecessors: the dominator tree
+    (Cooper, Harvey and Kennedy's iteration) of the blocks reachable from those roots, and every block dominating one that no root reaches (a cycle entered only from
+    itself). Memory O(blocks). Banana Native's (eden/v0.3.11 vk_android_spv.py rg_dominance)"""
+    roots = [blks[0]] + [b for b in blks[1:] if not preds[b]]
+    succs = {b: [] for b in blks}
+    for b in blks[1:]:
+        for p in preds[b]: succs[p].append(b)
+    post, seen = [], set(roots)
+    for r in roots:   # postorder, iteratively (a module has tens of thousands of blocks)
+        stack = [(r, iter(succs[r]))]
+        while stack:
+            b, it = stack[-1]
+            for s in it:
+                if s not in seen: seen.add(s); stack.append((s, iter(succs[s]))); break
+            else: post.append(b); stack.pop()
+    num = {b: i for i, b in enumerate(post)}   # postorder number; the virtual root above every root is len(post)
+    top, rootset = len(post), set(roots)
+    order = [b for b in reversed(post) if b not in rootset]
+    num_idom = {top: top}
+    for r in roots: num_idom[num[r]] = top
+    def meet(a, b):
+        while a != b:
+            while a < b: a = num_idom[a]
+            while b < a: b = num_idom[b]
+        return a
+    chg = True
+    while chg:
+        chg = False
+        for b in order:
+            nb = num[b]; new = None
+            for p in preds[b]:
+                np_ = num.get(p)
+                if np_ is None or np_ not in num_idom: continue   # a predecessor no root reaches, or not reached yet
+                new = np_ if new is None else meet(np_, new)
+            if new is not None and num_idom.get(nb) != new: num_idom[nb] = new; chg = True
+    kids = collections.defaultdict(list)
+    for n, d in num_idom.items():
+        if n != top: kids[d].append(n)
+    pre, out_, t = {}, {}, 0
+    stack = [(top, False)]
+    while stack:   # entry and exit times in the dominator tree
+        n, done = stack.pop()
+        if done: out_[n] = t; t += 1; continue
+        pre[n] = t; t += 1; stack.append((n, True)); stack.extend((k, False) for k in kids[n])
+    def dominates(a, b):
+        nb = num.get(b)
+        if nb is None: return True   # no root reaches b: every block is in its set
+        na = num.get(a)
+        if na is None: return False
+        return pre[na] <= pre[nb] and out_[nb] <= out_[na]
+    return dominates
+
+def _const32(m, i):   # the value of a 32-bit integer constant, else None (value numbers below 0 are no ids)
+    return m.consts[i][1][0] if i > 0 and i in m.consts and len(m.consts[i][1]) == 1 and (m.int_type(m.consts[i][0]) or (0,))[0] == 32 else None
+
+def _align_bits(m, V, v, depth=0):   # how many low bits of value number v are known zero (at most 31)
+    c = _const32(m, v)
+    if c is not None: return 32 if c == 0 else min(31, (c & -c).bit_length() - 1)
+    d = V.ops.get(v)
+    if d is None or depth > 8: return 0
+    op, a = d
+    if op == OP_SHL_LOGICAL and len(a) == 2 and _const32(m, a[1]) is not None: return min(31, _align_bits(m, V, a[0], depth + 1) + (_const32(m, a[1]) & 31))
+    if op == OP_BITWISE_AND and len(a) == 2: return max(_align_bits(m, V, a[0], depth + 1), _align_bits(m, V, a[1], depth + 1))
+    if op in (OP_IADD, OP_ISUB, OP_BITWISE_OR, OP_BITWISE_XOR) and len(a) == 2: return min(_align_bits(m, V, a[0], depth + 1), _align_bits(m, V, a[1], depth + 1))
+    if op == OP_IMUL and len(a) == 2: return min(31, _align_bits(m, V, a[0], depth + 1) + _align_bits(m, V, a[1], depth + 1))
+    return 0
+
+def _dyn_offset(m, V, v, depth=0):
+    """(d, k) when the 32-bit value number v is d + k exactly (mod 2^32), k a constant: v = d + k, or v = (d + k) & mask with mask = ~(2^j - 1) and d's low j bits
+    known zero (then v = d + (k & mask): Ampere's ALdcBindless offset ((Rb << 4) + off) & -4), each d itself taken apart the same way (the second word of a 64-bit
+    read is (((Rb << 4) + off) & -4) + 4). Else None"""
+    d = V.ops.get(v)
+    if d is None or depth > 8: return None
+    op, a = d
+    if op == OP_IADD and len(a) == 2:
+        k0, k1 = _const32(m, a[0]), _const32(m, a[1])
+        if (k0 is None) != (k1 is None):
+            x, k = (a[1], k0) if k0 is not None else (a[0], k1)
+            inner = _dyn_offset(m, V, x, depth + 1)
+            return (inner[0], (inner[1] + k) & 0xffffffff) if inner else (x, k)
+    if op == OP_BITWISE_AND and len(a) == 2:
+        for t, mk in ((a[0], a[1]), (a[1], a[0])):
+            mask = _const32(m, mk)
+            if mask is None or mask == 0: continue
+            j = (mask & -mask).bit_length() - 1
+            if mask != (0xffffffff >> j << j): continue   # (ones from bit j up)
+            inner = _dyn_offset(m, V, t, depth + 1)
+            if inner and _align_bits(m, V, inner[0]) >= j: return (inner[0], inner[1] & mask)
+    return None
+
+def _address_parts(m, V, defs, lo, hi):
+    """(B, H, c): the 64-bit address (lo, hi) is (H:B) + c, c a 32-bit constant, when its low word is B + c and its high word H + (B + c < B ? 1 : 0), as the translator
+    writes an address with an offset; else the two words as they are and c = 0. B and H are value numbers of V (equal numbers hold equal bits).
+    An offset that is a dynamic part d plus a constant k (_dyn_offset), added with its sign (the high word H + (o >> 31, arithmetic) + the carry: Ampere's bindless
+    reads, o = ((Rb << 4) + k) & -4), gives (B', H, k), B' a number of its own for (B, d): words at one B' are at (H:B) + d + k, k apart. That holds while d + k
+    does not wrap past 2^31 between two words of a run (offsets past 2 GB less GMEM_RUN_SPAN)"""
+    vl, vh = V(lo), V(hi)
+    sl, sh = V.adds.get(vl), V.adds.get(vh)
+    if not sl or not sh: return (vl, vh, 0)
+    def carry_of(s, b):   # whether number s is (vl < b ? 1 : 0)
+        d = V.ops.get(s)
+        if d is None or d[0] != OP_SELECT or _const32(m, d[1][1]) != 1 or _const32(m, d[1][2]) != 0: return False
+        lt = V.ops.get(d[1][0])
+        return lt is not None and lt[0] == OP_ULESS_THAN and lt[1][0] == vl and (lt[1][1] == b or (_const32(m, b) is not None and _const32(m, lt[1][1]) == _const32(m, b)))
+    k0, k1 = _const32(m, sl[0]), _const32(m, sl[1])
+    if (k0 is None) != (k1 is None):   # (exactly one of the low word's addends a constant)
+        b, c = (sl[1], k0) if k0 is not None else (sl[0], k1)
+        for h, s in ((sh[0], sh[1]), (sh[1], sh[0])):
+            if carry_of(s, b) or carry_of(s, sl[0] if k0 is not None else sl[1]): return (b, h, c)   # (a sum is below one addend exactly when it is below the other)
+        return (vl, vh, 0)
+    for b, o in ((sl[0], sl[1]), (sl[1], sl[0])):
+        dk = _dyn_offset(m, V, o)
+        if dk is None: continue
+        for hs, s in ((sh[0], sh[1]), (sh[1], sh[0])):
+            if not carry_of(s, b): continue
+            hp = V.adds.get(hs)   # H + (o >> 31)
+            if not hp: continue
+            for h, g in ((hp[0], hp[1]), (hp[1], hp[0])):
+                sg = V.ops.get(g)
+                if sg and sg[0] == OP_SHR_ARITH and sg[1][0] == o and _const32(m, sg[1][1]) == 31: return (V.num('dyn', b, dk[0]), h, dk[1])
+    return (vl, vh, 0)
+
+_PURE_OPS = {126, OP_ISUB, OP_IMUL, OP_SHR_LOGICAL, OP_SHR_ARITH, OP_SHL_LOGICAL, OP_BITWISE_OR, OP_BITWISE_XOR, OP_BITWISE_AND, 200, OP_SELECT} | set(range(164, 169)) \
+    | set(range(170, 180))
+
+class _Numbers:
+    """Value numbers of one function's values for cache_raw_loads' addresses, by BlockValues' rules (a load of a Function variable is the value last stored to it in
+    the block, or its (variable, version, block), a version every store, copy and call taking the variable moves; a bit cast or copy is its operand; an OpIAdd is
+    its operands' numbers), each number one integer: an id, or a negative number for a load or a sum. Two values with one number hold the same bits; comparing two
+    numbers is one comparison whatever the expression's depth (BlockValues' numbers are nested tuples). The other pure operations (_PURE_OPS: shifts, masks, selects,
+    comparisons) are numbered by their opcode, result type and operands' numbers too, so a value the translator computes again from the same operands (Ampere's
+    bindless base, decoded again at every read through one handle) has one number; ops maps such a number to (opcode, operand numbers). see(x) for every instruction of
+    the function, in order"""
+    def __init__(self): self.tab, self.adds, self.ops, self.vn, self.fvars, self.fbase, self.ver, self.stored, self.blk = {}, {}, {}, {}, set(), {}, {}, {}, 0
+    def __call__(self, i): return self.vn.get(i, i)
+    def num(self, *k): return self.tab.setdefault(k, -1 - len(self.tab))
+    def bump(self, p):
+        b = self.fbase.get(p, p); self.ver[b] = self.ver.get(b, 0) + 1; self.stored.pop(b, None)
+    def see(self, m, x):
+        op = x[0] & 0xffff
+        if op == OP_LABEL: self.stored = {}; self.blk += 1
+        elif (op == OP_VARIABLE and x[3] == SC_FUNCTION) or (op == OP_FUNCTION_PARAMETER and m.op(x[1]) == OP_TYPE_POINTER): self.fvars.add(x[2])
+        elif op in (OP_ACCESS_CHAIN, OP_IN_BOUNDS_ACCESS_CHAIN) and (x[3] in self.fvars or x[3] in self.fbase): self.fbase[x[2]] = self.fbase.get(x[3], x[3])
+        elif op in (OP_STORE, 63, 64) and (x[1] in self.fvars or x[1] in self.fbase):
+            self.bump(x[1])
+            if op == OP_STORE and x[1] in self.fvars: self.stored[x[1]] = self(x[2])
+        elif op == OP_LOAD and x[3] in self.fvars: self.vn[x[2]] = self.stored[x[3]] if x[3] in self.stored else self.num('ld', x[3], self.ver.get(x[3], 0), self.blk)
+        elif op in (OP_BITCAST, OP_COPY_OBJECT): self.vn[x[2]] = self(x[3])
+        elif op == OP_IADD:
+            a, b = self(x[3]), self(x[4])
+            self.vn[x[2]] = v = self.num(OP_IADD, a, b); self.adds[v] = (a, b); self.ops[v] = (op, (a, b))
+        elif op in _PURE_OPS:
+            a = tuple(self(i) for i in x[3:])
+            self.vn[x[2]] = v = self.num(op, x[1], *a); self.ops[v] = (op, a)
+        elif op == OP_FUNCTION_CALL:
+            for p in x[4:]:
+                if p in self.fvars or p in self.fbase: self.bump(p)
+
+UNIFORM_RAW_MIN_CALLS = 12    # fewer raw loads than this: the shader keeps cache_raw_loads' form alone
+
+UNIFORM_RAW_MAX_BASES = 8     # pointers looked up at most (each 13 steps)
+
+UNIFORM_BASE_SPAN = 4096      # bytes: at most one page boundary inside
+
+def uniform_base_loads(m, shapes):
+    """Raw loads at one address for the whole draw or dispatch, any stage: an address that is a function of constant buffer words at constant indices (Ampere's bindless
+    constant buffers: the translator decodes the descriptor again at every read) names the same word in every invocation. The entry block loads each such word once and the
+    calls take it; everything there comes from uniform values, through NonWritable memory (the table and the loads), so a driver can move it to the draw's preamble
+    (Turnip's nir_opt_preamble moves no loop and no load of memory the shader may write: the searches are unrolled, the table is decorated).
+    A word reads exactly what the helper reads. The words of one base are cut into groups of at most UNIFORM_BASE_SPAN bytes from the first to past the last, and the table
+    is searched for a group's first word (entry A) and its last (entry B). Entries start at page boundaries (the host maps pools by pages of 4 KiB or more), so at most
+    one entry starts inside a group after its first word: the search of any of its words answers B from B's start on and A below it, and the word is read when it lies below
+    that entry's end, else it is 0. Words of up to four neighbours in one entry are read at once; a chunk that is not wholly inside one is read word by word.
+    Not done in a shader with a raw store or atomic, or another helper that writes memory: a read may not move over it. Run before loop_pool_search and
+    cache_raw_loads, which then handle the calls that stay. -> {calls, bases (groups), words, chunks} or None: the module is not touched"""
+    if not shapes: return None
+    m.index()
+    ent = m.entry_function(); a, e = m.function_range(ent); body = m.ins[a:e + 1]
+    calls = [k for k, x in enumerate(body) if x[0] & 0xffff == OP_FUNCTION_CALL]
+    def writes(f):   # a helper that may write memory (a raw store or atomic): a read may not move over it
+        fa, fe = m.function_range(f); d = {x[2]: x for x in m.ins[fa:fe + 1] if len(x) > 2 and (x[0] & 0xffff) not in rg_NO_RESULT_OPS}
+        return any(op in _RUN_BREAKERS or op == OP_FUNCTION_CALL or op == OP_STORE and _store_class(m, d, x[1]) not in (6, 7, None) for x in m.ins[fa:fe + 1] for op in [x[0] & 0xffff])
+    raw = set(raw_helpers(m))
+    if any(f not in shapes and (f in raw or writes(f)) for f in {body[k][3] for k in calls}): return None
+    calls = [k for k in calls if body[k][3] in shapes]
+    if len({(h['table'], h['tptr'], h['ity']) for h in shapes.values()}) != 1: return None
+    h = next(iter(shapes.values()))
+    defs = {x[2]: (k, x) for k, x in enumerate(body) if len(x) > 2 and (x[0] & 0xffff) not in rg_NO_RESULT_OPS and x[0] & 0xffff != OP_LABEL}
+    tab, memo = {}, {}
+    def num(*k): return tab.setdefault(k, len(tab))
+    def tag(t): i = m.int_type(t); return ('i', i[0]) if i else t
+    def key(i):   # the number of a value that is the same in every invocation, else None
+        if i in memo: return memo[i]
+        r = None
+        if i in m.consts: t, w = m.consts[i]; r = num('c', len(w), *w)
+        elif i in defs:
+            x = defs[i][1]; op = x[0] & 0xffff
+            if op in (OP_BITCAST, OP_COPY_OBJECT): r = key(x[3])
+            elif op == OP_LOAD:
+                q = defs.get(x[3]); q = q and q[1]
+                if q and q[0] & 0xffff in (OP_ACCESS_CHAIN, OP_IN_BOUNDS_ACCESS_CHAIN) and q[3] in m.vars and m.vars[q[3]][1] in (SC_UNIFORM, SC_PUSH_CONSTANT):
+                    ix = [key(j) for j in q[4:]]
+                    if None not in ix: r = num('ld', q[3], *ix)
+            elif op == OP_IADD or op in _PURE_OPS:
+                o = [key(j) for j in x[3:]]
+                if None not in o: r = num(op, tag(x[1]), *o)
+        memo[i] = r; return r
+    def strip(i):
+        while i in defs and defs[i][1][0] & 0xffff in (OP_BITCAST, OP_COPY_OBJECT): i = defs[i][1][3]
+        return i
+    def parts(lo, hi):   # (B, H, c)
+        dl, dh = defs.get(strip(lo)), defs.get(strip(hi))
+        if dl and dh and dl[1][0] & 0xffff == OP_IADD and dh[1][0] & 0xffff == OP_IADD:
+            for b, c in (dl[1][3:5], dl[1][4:2:-1]):
+                k = _const32(m, c)
+                if k is None or _const32(m, b) is not None: continue
+                for hh, s in (dh[1][3:5], dh[1][4:2:-1]):
+                    s = defs.get(strip(s)); s = s and s[1]
+                    if not s or s[0] & 0xffff != OP_SELECT or _const32(m, s[4]) != 1 or _const32(m, s[5]) != 0: continue
+                    lt = defs.get(s[3]); lt = lt and lt[1]
+                    if lt and lt[0] & 0xffff == OP_ULESS_THAN and key(lt[3]) == key(lo) and key(lt[4]) in (key(b), key(c)): return b, hh, k
+        return lo, hi, 0
+    bases = collections.OrderedDict()
+    for k in calls:
+        x = body[k]
+        if key(x[4]) is None or key(x[5]) is None: continue
+        b, hh, c = parts(x[4], x[5])
+        if c % 4 or c >= 65536: continue
+        bases.setdefault((key(b), key(hh)), {'ids': (b, hh), 'calls': []})['calls'].append((c, k))
+    bases = [b for b in sorted(bases.values(), key=lambda b: -len(b['calls'])) if len(b['calls']) >= 2][:UNIFORM_RAW_MAX_BASES]
+    n = sum(len(b['calls']) for b in bases)
+    if n < UNIFORM_RAW_MIN_CALLS: return None
+    bty, u32, u64, ity, tptr, table = m.add_type(OP_TYPE_BOOL), m.add_type(OP_TYPE_INT, 32, 0), m.add_type(OP_TYPE_INT, 64, 0), h['ity'], h['tptr'], h['table']
+    v2 = m.add_type(OP_TYPE_VECTOR, u32, 2); tword = m.pointee(tptr)[1]
+    groups = []
+    for b in bases:   # the base's words in groups of UNIFORM_BASE_SPAN bytes at most
+        g = None
+        for c, k in sorted(b['calls']):
+            if g is None or c + 4 - g['calls'][0][0] > UNIFORM_BASE_SPAN: g = {'ids': b['ids'], 'calls': []}; groups.append(g)
+            g['calls'].append((c, k))
+    bases = groups
+    for b in bases:
+        b['chunks'], run = [], []
+        for c in [*sorted({c for c, _ in b['calls']}), None]:
+            if run and (c is None or c != run[-1] + 4 or len(run) == 4): b['chunks'].append(run); run = []
+            if c is not None: run.append(c)
+    decos, vec, pst = [], {}, {}
+    def new_type(op, *w): i = m.new_id(); m._insert_decl([(2 + len(w)) << 16 | op, i, *w]); m.types[i] = [(2 + len(w)) << 16 | op, i, *w]; return i
+    for c in sorted({1} | {len(c) for b in bases for c in b['chunks']}):
+        vec[c] = u32 if c == 1 else m.add_type(OP_TYPE_VECTOR, u32, c)
+        t = new_type(OP_TYPE_STRUCT, vec[c])
+        decos += [[3 << 16 | OP_DECORATE, t, 2], [5 << 16 | OP_MEMBER_DECORATE, t, 0, 35, 0], [4 << 16 | OP_MEMBER_DECORATE, t, 0, 24]]   # Block; Offset 0; NonWritable
+        pst[c] = (new_type(OP_TYPE_POINTER, SC_PHYSICAL_STORAGE_BUFFER, t), m.add_type(OP_TYPE_POINTER, SC_PHYSICAL_STORAGE_BUFFER, vec[c]))
+    U = {v: m.add_const(u32, v) for v in sorted({0, 1} | {c for b in bases for ch in b['chunks'] for c in ch})}
+    I = {v: m.add_const(ity, v) for v in sorted({*range(6), GMEM_MAP_ENTRY_WORDS} | {1 << s for s in range(GMEM_MAP_LOG2)})}
+    if 24 not in m.decos.get(table, {}): decos.append([3 << 16 | OP_DECORATE, table, 24])   # NonWritable
+    out, new = [], {}
+    def op_(o, *w): out.append([(len(w) + 1) << 16 | o, *w])
+    def val(o, ty, *w): r = m.new_id(); out.append([(len(w) + 3) << 16 | o, ty, r, *w]); return r
+    def cast(v, frm, to): return v if frm == to else val(OP_BITCAST, to, v)
+    def copy(i):   # the value i computed again here
+        if i not in defs: return i
+        if i in new: return new[i]
+        x = list(defs[i][1]); ps = value_operands(x)
+        for p in ps: x[p] = copy(x[p])
+        x[2] = new[i] = m.new_id(); out.append(x); return x[2]
+    def typed(i): return cast(copy(i), defs[i][1][1] if i in defs else m.consts[i][0], u32)
+    def word(idx, w):
+        q = val(OP_ACCESS_CHAIN, tptr, table, I[0], val(OP_IADD, ity, val(OP_IMUL, ity, idx, I[GMEM_MAP_ENTRY_WORDS]), I[w]))
+        return cast(val(OP_LOAD, tword, q), tword, u32)
+    def lt(ahi, alo, bhi, blo, eq=False):
+        return val(OP_LOGICAL_OR, bty, val(OP_ULESS_THAN, bty, ahi, bhi),
+                   val(OP_LOGICAL_AND, bty, val(OP_IEQUAL, bty, ahi, bhi), val(OP_ULESS_THAN_EQUAL if eq else OP_ULESS_THAN, bty, alo, blo)))
+    def plus(lo, hi, c):
+        if c == 0: return lo, hi
+        l = val(OP_IADD, u32, lo, U[c])
+        return l, val(OP_IADD, u32, hi, val(OP_SELECT, u32, val(OP_ULESS_THAN, bty, l, lo), U[1], U[0]))
+    def wide(lo, hi): return val(OP_BITCAST, u64, val(OP_COMPOSITE_CONSTRUCT, v2, lo, hi))
+    def find(lo, hi):   # the entry the helper's search answers for hi:lo -> its start, end, delta (two words each)
+        idx = I[0]
+        for s in range(GMEM_MAP_LOG2 - 1, -1, -1):
+            c = val(OP_IADD, ity, idx, I[1 << s]); idx = val(OP_SELECT, ity, lt(word(c, 1), word(c, 0), hi, lo, eq=True), c, idx)
+        return [word(idx, q) for q in range(6)]
+    k0 = next(k for k, x in enumerate(body) if x[0] & 0xffff == OP_LABEL) + 1
+    while body[k0][0] & 0xffff == OP_VARIABLE: k0 += 1
+    block = body[k0 - 1 - sum(1 for x in body[:k0] if x[0] & 0xffff == OP_VARIABLE)][1]; first_block = block
+    got = {}
+    for bi, b in enumerate(bases):
+        lo, hi = typed(b['ids'][0]), typed(b['ids'][1])
+        A = find(*plus(lo, hi, b['chunks'][0][0])); B = find(*plus(lo, hi, b['chunks'][-1][-1]))
+        def in_b(a): return lt(B[1], B[0], a[1], a[0], eq=True)
+        def pick(q): return [val(OP_SELECT, u32, q, y, x) for x, y in zip(A[2:], B[2:])]   # (end and delta of the word's entry)
+        def read(a, en, z):
+            p = val(OP_CONVERT_U_TO_PTR, pst[z][0], val(OP_IADD, u64, wide(*a), wide(*en[2:])))
+            return val(OP_LOAD, vec[z], val(OP_ACCESS_CHAIN, pst[z][1], p, I[0]), MA_ALIGNED_, 4)
+        for ch in b['chunks']:
+            z = len(ch); a0 = plus(lo, hi, ch[0]); q0 = in_b(a0); en = pick(q0); an = a0
+            if z == 1: ok = lt(a0[1], a0[0], en[1], en[0])
+            else:   # the last word in the same entry and below its end
+                an = plus(lo, hi, ch[-1])
+                ok = val(OP_LOGICAL_AND, bty, val(OP_LOGICAL_AND, bty, lt(an[1], an[0], en[1], en[0]), val(OP_LOGICAL_OR, bty, q0, val(OP_LOGICAL_NOT, bty, in_b(an)))),
+                         lt(a0[1], a0[0], an[1], an[0]))
+            inside, merge = m.new_id(), m.new_id(); other = m.new_id() if z > 1 else merge
+            op_(OP_SELECTION_MERGE, merge, 0); op_(OP_BRANCH_CONDITIONAL, ok, inside, other); op_(OP_LABEL, inside)
+            v = read(a0, en, z); op_(OP_BRANCH, merge)
+            if z == 1: miss = (U[0], block)
+            else:
+                op_(OP_LABEL, other); here, ws = other, []
+                for c in ch:
+                    aw = plus(lo, hi, c); ew = pick(in_b(aw)); t, f = m.new_id(), m.new_id()
+                    okw = lt(aw[1], aw[0], ew[1], ew[0])
+                    op_(OP_SELECTION_MERGE, f, 0); op_(OP_BRANCH_CONDITIONAL, okw, t, f); op_(OP_LABEL, t)
+                    r = read(aw, ew, 1); op_(OP_BRANCH, f); op_(OP_LABEL, f)
+                    ws.append(val(OP_PHI, u32, r, t, U[0], here)); here = f
+                miss = (val(OP_COMPOSITE_CONSTRUCT, vec[z], *ws), here); op_(OP_BRANCH, merge)
+            op_(OP_LABEL, merge)
+            r = val(OP_PHI, vec[z], v, inside, *miss); block = merge
+            for j, c in enumerate(ch): got[bi, c] = r if z == 1 else val(OP_COMPOSITE_EXTRACT, u32, r, j)
+    rep = {}
+    for bi, b in enumerate(bases):
+        for c, k in b['calls']: x = body[k]; rep[k] = [4 << 16 | (OP_COPY_OBJECT if x[1] == u32 else OP_BITCAST), x[1], x[2], got[bi, c]]
+    tail = []
+    for k in range(k0, len(body)):
+        x = rep.get(k, body[k])
+        if x[0] & 0xffff == OP_PHI and block != first_block: x = [x[0], x[1], x[2], *(block if i % 2 and v == first_block else v for i, v in enumerate(x[3:]))]
+        tail.append(x)
+    a, e = m.function_range(ent)
+    m.ins[a:e + 1] = [*body[:k0], *out, *tail]
+    k = max(k for k, y in enumerate(m.ins) if y[0] & 0xffff in (OP_DECORATE, OP_MEMBER_DECORATE)) + 1
+    m.ins[k:k] = decos
+    m.index()
+    return {'calls': n, 'bases': len(bases), 'words': len(got), 'chunks': sum(len(b['chunks']) for b in bases)}
+
+GROUP_MIN_CALLS = 3           # fewer reads at one base: cache_raw_loads' form
+
+def _group_entry_fn(m, h, T):
+    """group_raw_loads' function: (low, high of a group's first address F) -> {uvec4 physical address of F through entry A, through entry B; uvec4 b, a, e, 0}: the
+    helper's search as a loop (the form vka_gmpage.h starts from the page map) answers A for F, B is the entry after it, b its start less F, a and e the ends of A and
+    B less F (0 at or below F, 0x7fffffff when 4 GiB or more above)"""
+    ins, bty, u32, v2, v4, u64, U = [], T['bool'], T['u32'], T['v2'], T['v4'], T['u64'], T['U']
+    ity, tptr, table = h['ity'], h['tptr'], h['table']; tword = m.pointee(tptr)[1]
+    first_step, last_entry = 1 << (GMEM_MAP_LOG2 - 1), (1 << GMEM_MAP_LOG2) - 1
+    I = {v: m.add_const(ity, v) for v in (0, 1, 2, 3, 4, 5, GMEM_MAP_ENTRY_WORDS, first_step, last_entry)}
+    fty = m.add_type(OP_TYPE_FUNCTION_, T['st'], u32, u32)
+    def op(o, *w): ins.append([(len(w) + 1) << 16 | o, *w])
+    def val(o, ty, *w): r = m.new_id(); ins.append([(len(w) + 3) << 16 | o, ty, r, *w]); return r
+    def word(idx, w):
+        p = val(OP_ACCESS_CHAIN, tptr, table, I[0], val(OP_IADD, ity, val(OP_IMUL, ity, idx, I[GMEM_MAP_ENTRY_WORDS]), I[w])); v = val(OP_LOAD, tword, p)
+        return v if tword == u32 else val(OP_BITCAST, u32, v)
+    def lt(ahi, alo, bhi, blo, eq=False):
+        return val(OP_LOGICAL_OR, bty, val(OP_ULESS_THAN, bty, ahi, bhi),
+                   val(OP_LOGICAL_AND, bty, val(OP_IEQUAL, bty, ahi, bhi), val(OP_ULESS_THAN_EQUAL if eq else OP_ULESS_THAN, bty, alo, blo)))
+    fid, lo, hi, E, SH, SB, SC, SM, x0, s0, x1, s1 = (m.new_id() for _ in range(12))
+    ins += [[5 << 16 | OP_FUNCTION, T['st'], fid, 0, fty], [3 << 16 | OP_FUNCTION_PARAMETER, u32, lo], [3 << 16 | OP_FUNCTION_PARAMETER, u32, hi]]
+    op(OP_LABEL, E); op(OP_BRANCH, SH); op(OP_LABEL, SH)
+    ins.append([7 << 16 | OP_PHI, ity, x0, I[0], E, x1, SC]); ins.append([7 << 16 | OP_PHI, ity, s0, I[first_step], E, s1, SC])
+    op(OP_LOOP_MERGE, SM, SC, LOOP_DONT_UNROLL); op(OP_BRANCH, SB); op(OP_LABEL, SB)
+    nx = val(OP_IADD, ity, x0, s0); take = lt(word(nx, 1), word(nx, 0), hi, lo, eq=True)
+    ins.append([6 << 16 | OP_SELECT, ity, x1, take, nx, x0]); ins.append([5 << 16 | OP_SHR_LOGICAL, ity, s1, s0, I[1]])
+    more = val(OP_INOT_EQUAL, bty, s1, I[0])
+    op(OP_BRANCH, SC); op(OP_LABEL, SC); op(OP_BRANCH_CONDITIONAL, more, SH, SM); op(OP_LABEL, SM)
+    has = val(OP_ULESS_THAN, bty, x1, I[last_entry]); nxt = val(OP_SELECT, ity, has, val(OP_IADD, ity, x1, I[1]), x1)
+    A = [word(x1, w) for w in (2, 3, 4, 5)]; B = [word(nxt, w) for w in range(6)]
+    start = [val(OP_SELECT, u32, has, w, U[0xffffffff]) for w in B[:2]]   # (the last entry has none after it)
+    def above(w):   # a table address less F
+        l = val(OP_ISUB, u32, w[0], lo); g = val(OP_ISUB, u32, val(OP_ISUB, u32, w[1], hi), val(OP_SELECT, u32, val(OP_ULESS_THAN, bty, w[0], lo), U[1], U[0]))
+        far = val(OP_SELECT, u32, val(OP_INOT_EQUAL, bty, g, U[0]), U[0x7fffffff], l)
+        return val(OP_SELECT, u32, lt(w[1], w[0], hi, lo, eq=True), U[0], far)
+    def phys(d):
+        l = val(OP_IADD, u32, lo, d[0]); return l, val(OP_IADD, u32, val(OP_IADD, u32, hi, d[1]), val(OP_SELECT, u32, val(OP_ULESS_THAN, bty, l, lo), U[1], U[0]))
+    pa = val(OP_COMPOSITE_CONSTRUCT, v4, *phys(A[2:]), *phys(B[4:])); lim = val(OP_COMPOSITE_CONSTRUCT, v4, above(start), above(A[:2]), above(B[2:4]), U[0])
+    op(OP_RETURN_VALUE, val(OP_COMPOSITE_CONSTRUCT, T['st'], pa, lim)); op(OP_FUNCTION_END)
+    m.ins += ins
+    return fid
+
+class _ReadNumbers(_Numbers):
+    """_Numbers with the loads of variables the module never writes (inputs, constant and storage buffers: ro) numbered by the place they read: one number for a
+    descriptor read again at every use"""
+    def __init__(self, ro): super().__init__(); self.ro, self.root = ro, {}
+    def see(self, m, x):
+        op = x[0] & 0xffff
+        if op in (OP_ACCESS_CHAIN, OP_IN_BOUNDS_ACCESS_CHAIN) and (x[3] in self.ro or x[3] in self.root): self.root[x[2]] = 1; self.vn[x[2]] = self.num('at', *(self(i) for i in x[3:]))
+        elif op == OP_LOAD and (x[3] in self.ro or x[3] in self.root): self.vn[x[2]] = self.num('read', x[1], self(x[3]))
+        elif op == OP_COMPOSITE_EXTRACT: self.vn[x[2]] = self.num(op, x[1], self(x[3]), *(('n', i) for i in x[4:]))
+        else: super().see(m, x)
+
+def _unwritten(m):
+    """The module's input, constant buffer and push constant variables, and its storage buffers when nothing in the module writes memory another variable may reach: two
+    storage buffers, or one and a raw address, can be the same bytes, so one write anywhere (a store, a copy, an atomic, a pointer handed to a function or chosen by a
+    phi or select, whose use is not followed) leaves none of them out"""
+    sc, wrote = {v: c for v, (_, c) in ((v, m.vars[v][:2]) for v in m.vars)}, False
+    for x in m.ins:
+        op = x[0] & 0xffff
+        if op in (OP_ACCESS_CHAIN, OP_IN_BOUNDS_ACCESS_CHAIN, OP_COPY_OBJECT) and x[3] in sc: sc[x[2]] = sc[x[3]]
+        elif op == OP_CONVERT_U_TO_PTR: sc[x[2]] = SC_PHYSICAL_STORAGE_BUFFER
+        elif op in (OP_STORE, 63, 64): wrote |= sc.get(x[1], SC_STORAGE_BUFFER) not in (SC_FUNCTION, SC_PRIVATE, SC_OUTPUT)
+        elif 227 <= op <= 242: wrote |= sc.get(x[1] if op == 228 else x[3], SC_STORAGE_BUFFER) not in (SC_FUNCTION, SC_PRIVATE)
+        elif op in (OP_FUNCTION_CALL, OP_PHI, OP_SELECT): wrote |= any(sc.get(i, SC_FUNCTION) not in (SC_FUNCTION, SC_PRIVATE, SC_OUTPUT, 0, 1) for i in x[3:])
+    def buffer_block(v): return 3 in m.decos.get(m.pointee(m.vars[v][0])[1] if m.op(m.pointee(m.vars[v][0])[1]) != OP_TYPE_ARRAY else m.types[m.pointee(m.vars[v][0])[1]][2], {})   # (a storage buffer in the Uniform class)
+    return {v for v in m.vars if sc[v] in (1, SC_PUSH_CONSTANT) or (sc[v] == SC_UNIFORM and not buffer_block(v)) or (sc[v] in (SC_UNIFORM, SC_STORAGE_BUFFER) and not wrote)}
+
+def group_raw_loads(m, shapes):
+    """Raw loads at one base + constants, anywhere in the entry function: the pool table searched once for a group of them, and no search left at a load. cache_raw_loads'
+    functions carry a search loop each, which Turnip inlines at every call: Resident Evil Requiem's material pixel shader acee113d1dc7611a has 454 loads at two bases,
+    351 loops, 95,000 instructions, and its registers spill. A group is GROUP_MIN_CALLS calls or more whose addresses are one (B, H) of _address_parts plus constants, at
+    most UNIFORM_BASE_SPAN bytes from the first word to past the last: at most one entry starts inside it after its first word (uniform_base_loads), so the entry A of
+    the first word and the entry after it answer for every word. _group_entry_fn finds both in a block that dominates the calls (the address is computed again there from
+    values that reach it; where one does not, the group is the calls the first one dominates). Each load stays where it is, under a branch when its word lies in an entry
+    (else it is 0, as the helper's): nothing is read that the helper does not read, and no read moves over a write. Up to four neighbours that follow each other with
+    nothing but plain values between them are read at once when they lie in one entry. A call in a loop's header block stays (the header must keep its merge).
+    Run after loop_pool_search and before cache_raw_loads, which handles the calls that stay -> {calls, groups, vectors} or None: the module is not touched"""
+    if not shapes: return None
+    m.index()
+    ent = m.entry_function(); a, e = m.function_range(ent); body = m.ins[a:e + 1]
+    if len({(h['table'], h['tptr'], h['ity']) for h in shapes.values()}) != 1: return None
+    h = next(iter(shapes.values()))
+    defs = {x[2]: x for x in body if len(x) > 2 and (x[0] & 0xffff) not in rg_NO_RESULT_OPS and x[0] & 0xffff != OP_LABEL}
+    ro = _unwritten(m)
+    V, blk_of, pos_of, cur, header, calls, runs, run = _ReadNumbers(ro), {}, {}, None, set(), [], [], []
+    for k, x in enumerate(body):
+        op = x[0] & 0xffff
+        if op == OP_LABEL: cur = x[1]
+        elif op == OP_LOOP_MERGE: header.add(cur)
+        if op == OP_FUNCTION_CALL and x[3] in shapes and len(x) == 6:
+            ad = _address_parts(m, V, defs, x[4], x[5]); c = {'k': k, 'x': x, 'key': ad[:2], 'c': ad[2], 'b': cur}; calls.append(c)
+            if run and run[-1]['key'] == c['key'] and c['c'] == run[-1]['c'] + 4 and len(run) < 4: run.append(c)
+            else: run = [c]; runs.append(run)
+        elif op == OP_LABEL or op in _RUN_BREAKERS or op == OP_FUNCTION_CALL or (op == OP_STORE and _store_class(m, defs, x[1]) not in (SC_FUNCTION, SC_PRIVATE)): run = []
+        V.see(m, x)
+        if x[0] & 0xffff in (OP_PHI,) or (len(x) > 2 and defs.get(x[2]) is x): blk_of[x[2]] = cur; pos_of[x[2]] = k
+    if len(calls) < GMEM_CACHE_MIN_CALLS: return None
+    succ, order, _, _ = _cfg(body); preds = {b: [] for b in order}
+    for b in order:
+        for t in succ[b]:
+            if t != 'exit' and b not in preds[t]: preds[t].append(b)
+    dom = rg_dominance(order, preds); label_at = {x[1]: k for k, x in enumerate(body) if x[0] & 0xffff == OP_LABEL}
+    end_of = {}   # where a block's tail (its merge and branch) begins
+    for k, x in enumerate(body):
+        op = x[0] & 0xffff
+        if op == OP_LABEL: cur = x[1]
+        elif cur is not None and op in (OP_SELECTION_MERGE, OP_LOOP_MERGE, OP_BRANCH, OP_BRANCH_CONDITIONAL, OP_SWITCH, OP_RETURN, OP_KILL, 255) and cur not in end_of: end_of[cur] = k
+    def reach(i, b, k, seen):   # whether value i can be had at instruction k of block b: there already, or computed again from such values
+        if i not in defs: return True
+        if (blk_of[i] == b and pos_of[i] < k) or (blk_of[i] != b and dom(blk_of[i], b)): return True
+        if i in seen: return seen[i]
+        x = defs[i]; op = x[0] & 0xffff; seen[i] = False
+        if op in _PURE_OPS or op in (OP_IADD, OP_BITCAST, OP_COPY_OBJECT, OP_COMPOSITE_EXTRACT): seen[i] = all(reach(x[p], b, k, seen) for p in value_operands(x))
+        return seen[i]
+    def place(cs):   # (block, position) for the search of the calls cs (in program order; the first is the address's), or None
+        bs = list(dict.fromkeys(c['b'] for c in cs)); best = None
+        for b in order:
+            if all(dom(b, t) for t in bs) and (best is None or dom(best, b)): best = b
+        if best is None: return None
+        k = cs[0]['k'] if best == cs[0]['b'] else end_of.get(best)
+        if k is None or any(c['b'] == best and c['k'] < k for c in cs): return None
+        seen = {}
+        return (best, k) if all(reach(i, best, k, seen) for i in cs[0]['x'][4:6]) else None
+    by = collections.OrderedDict()
+    for c in calls:
+        if c['b'] not in header: by.setdefault(c['key'], []).append(c)
+    groups = []
+    for cs in by.values():
+        cs = sorted(cs, key=lambda c: (c['c'], c['k']))
+        while len(cs) >= GROUP_MIN_CALLS:
+            c0 = cs[0]['c']; g = [c for c in cs if c['c'] + 4 - c0 <= UNIFORM_BASE_SPAN and (c['c'] - c0) % 4 == 0]; ids = {c['k'] for c in g}; cs = [c for c in cs if c['k'] not in ids]
+            g.sort(key=lambda c: c['k'])
+            while len(g) >= GROUP_MIN_CALLS:
+                at, mine = place(g), g
+                if at is None:   # at the first call, for those it dominates
+                    f = g[0]; mine = [c for c in g if c['b'] == f['b'] or dom(f['b'], c['b'])]; at = (f['b'], f['k'])
+                ks = {c['k'] for c in mine}; g = [c for c in g if c['k'] not in ks]
+                if len(mine) >= GROUP_MIN_CALLS: groups.append({'at': at, 'calls': mine, 'c0': min(c['c'] for c in mine)})
+    if not groups: return None
+    bty, u32, u64 = m.add_type(OP_TYPE_BOOL), m.add_type(OP_TYPE_INT, 32, 0), m.add_type(OP_TYPE_INT, 64, 0)
+    T = {'bool': bty, 'u32': u32, 'u64': u64, 'v2': m.add_type(OP_TYPE_VECTOR, u32, 2), 'v4': m.add_type(OP_TYPE_VECTOR, u32, 4)}
+    T['st'] = m.new_id(); y = [4 << 16 | OP_TYPE_STRUCT, T['st'], T['v4'], T['v4']]; m._insert_decl(y); m.types[T['st']] = y
+    U = T['U'] = {v: m.add_const(u32, v) for v in sorted({0, 1, 0x7fffffff, 0xffffffff} | {c['c'] - g['c0'] for g in groups for c in g['calls']} | {g['calls'][0]['c'] - g['c0'] for g in groups})}
+    U64 = {}
+    for v in sorted({c['c'] - g['c0'] for g in groups for c in g['calls']} - {0}):
+        U64[v] = next((i for i, (t, w) in m.consts.items() if t == u64 and w == [v, 0]), None)
+        if U64[v] is None: U64[v] = m.new_id(); m._insert_decl([5 << 16 | OP_CONSTANT, u64, U64[v], v, 0]); m.consts[U64[v]] = (u64, [v, 0])
+    group_of, before = {}, {}
+    for g in groups:
+        before.setdefault(g['at'][1], []).append(g)
+        for c in g['calls']: group_of[c['k']] = g
+    vecs, chunk_at, inner = {}, {}, set()
+    for r in runs:   # runs wholly in one group
+        r = [c for c in r if group_of.get(c['k']) is group_of.get(r[0]['k'])] if r[0]['k'] in group_of else []
+        if len(r) > 1 and [c['c'] for c in r] == list(range(r[0]['c'], r[0]['c'] + 4 * len(r), 4)): chunk_at[r[0]['k']] = r; inner |= {c['k'] for c in r[1:]}
+    pv = {n: (t, m.add_type(OP_TYPE_POINTER, SC_PHYSICAL_STORAGE_BUFFER, t)) for n in sorted({1} | {len(r) for r in chunk_at.values()}) for t in [u32 if n == 1 else m.add_type(OP_TYPE_VECTOR, u32, n)]}
+    fid = _group_entry_fn(m, h, T)
+    out, last, cur = [], {}, None   # last: a block's label -> the label of the block its tail is in now
+    def op_(o, *w): out.append([(len(w) + 1) << 16 | o, *w])
+    def val(o, ty, *w): r = m.new_id(); out.append([(len(w) + 3) << 16 | o, ty, r, *w]); return r
+    def start(l): op_(OP_LABEL, l); last[cur] = l
+    def search(g):
+        new, (b, k) = {}, g['at']
+        def copy(i):
+            if i not in defs or (blk_of[i] == b and pos_of[i] < k) or (blk_of[i] != b and dom(blk_of[i], b)): return i
+            if i not in new:
+                x = list(defs[i])
+                for p in value_operands(x): x[p] = copy(x[p])
+                x[2] = new[i] = m.new_id(); out.append(x)
+            return new[i]
+        c = g['calls'][0]; lo, hi = (val(OP_BITCAST, u32, copy(i)) if (defs[i][1] if i in defs else m.consts[i][0]) != u32 else copy(i) for i in c['x'][4:6]); d = c['c'] - g['c0']
+        if d: lo, hi = val(OP_ISUB, u32, lo, U[d]), val(OP_ISUB, u32, hi, val(OP_SELECT, u32, val(OP_ULESS_THAN, bty, lo, U[d]), U[1], U[0]))
+        r = val(OP_FUNCTION_CALL, T['st'], fid, lo, hi)
+        g['p'] = [val(OP_COMPOSITE_EXTRACT, u32, r, 0, j) for j in range(4)]; g['l'] = [val(OP_COMPOSITE_EXTRACT, u32, r, 1, j) for j in range(3)]
+    def read(g, d, inb, n):
+        p = [val(OP_SELECT, u32, inb, g['p'][2 + j], g['p'][j]) for j in (0, 1)]; q = val(OP_BITCAST, u64, val(OP_COMPOSITE_CONSTRUCT, T['v2'], *p))
+        return val(OP_LOAD, pv[n][0], val(OP_CONVERT_U_TO_PTR, pv[n][1], val(OP_IADD, u64, q, U64[d]) if d else q), MA_ALIGNED_, 4)
+    def one(g, d):   # the word d bytes after the group's first
+        frm = last[cur]; inb = val(OP_ULESS_THAN_EQUAL, bty, g['l'][0], U[d]); ok = val(OP_ULESS_THAN, bty, U[d], val(OP_SELECT, u32, inb, g['l'][2], g['l'][1]))
+        t, f = m.new_id(), m.new_id(); op_(OP_SELECTION_MERGE, f, 0); op_(OP_BRANCH_CONDITIONAL, ok, t, f); start(t); v = read(g, d, inb, 1); op_(OP_BRANCH, f); start(f)
+        return val(OP_PHI, u32, v, t, U[0], frm)
+    def give(c, v): x = c['x']; out.append([4 << 16 | (OP_COPY_OBJECT if x[1] == u32 else OP_BITCAST), x[1], x[2], v])
+    for k, x in enumerate(body):
+        for g in before.get(k, ()): search(g)
+        if x[0] & 0xffff == OP_LABEL: cur = x[1]; last[cur] = cur
+        if k in inner: continue
+        g = group_of.get(k)
+        if g is None: out.append(x); continue
+        if k not in chunk_at: c = next(c for c in g['calls'] if c['k'] == k); give(c, one(g, c['c'] - g['c0'])); continue
+        r = chunk_at[k]; n, d, e_ = len(r), r[0]['c'] - g['c0'], r[-1]['c'] - g['c0']
+        inb = val(OP_ULESS_THAN_EQUAL, bty, g['l'][0], U[d]); below = val(OP_ULESS_THAN, bty, U[e_], val(OP_SELECT, u32, inb, g['l'][2], g['l'][1]))
+        ok = val(OP_LOGICAL_AND, bty, below, val(OP_LOGICAL_OR, bty, inb, val(OP_ULESS_THAN, bty, U[e_], g['l'][0])))
+        t, f, z = m.new_id(), m.new_id(), m.new_id(); op_(OP_SELECTION_MERGE, z, 0); op_(OP_BRANCH_CONDITIONAL, ok, t, f)
+        start(t); v = read(g, d, inb, n); op_(OP_BRANCH, z); start(f)
+        ws = [one(g, c['c'] - g['c0']) for c in r]; w = val(OP_COMPOSITE_CONSTRUCT, pv[n][0], *ws); frm = last[cur]; op_(OP_BRANCH, z); start(z)
+        v = val(OP_PHI, pv[n][0], v, t, w, frm)
+        for j, c in enumerate(r): give(c, val(OP_COMPOSITE_EXTRACT, u32, v, j))
+    old = {id(x) for x in body}
+    out = [[*x[:3], *(last.get(v, v) if i % 2 else v for i, v in enumerate(x[3:]))] if x[0] & 0xffff == OP_PHI and id(x) in old else x for x in out]
+    a, e = m.function_range(ent); m.ins[a:e + 1] = out
+    if 24 not in m.decos.get(h['table'], {}):   # NonWritable
+        k = max(k for k, y in enumerate(m.ins) if y[0] & 0xffff in (OP_DECORATE, OP_MEMBER_DECORATE)) + 1; m.ins[k:k] = [[3 << 16 | OP_DECORATE, h['table'], 24]]
+    m.index()
+    return {'calls': len(group_of), 'groups': len(groups), 'vectors': len(chunk_at)}
+
+
+def group_raw_global(m, tables):
+    """uniform_base_loads and group_raw_loads on the calls of the 32-bit raw load helpers of the pool tables -> their counts, {} when the module is left as it is"""
+    if not tables: return {}
+    ent = m.entry_function()
+    shapes = {x[2]: h for x in list(m.ins) if x[0] & 0xffff == OP_FUNCTION and x[2] != ent for h in [_raw_load_helper(m, x[2], tables)] if h}
+    if not shapes: return {}
+    r = {'uniform': uniform_base_loads(m, shapes), 'grouped': group_raw_loads(m, shapes)}
+    return {k: v for k, v in r.items() if v}

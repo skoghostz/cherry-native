@@ -82,3 +82,8 @@ Measured on the M4 Pro, in a 1920x1080 window: 60 fps at the title, 44 to 52 fps
 - `[RED] queue 4: an event wait has held it 8.1 s`, once in one run, as the game left the title: the wait sat inside a frame of 11.9 s, 11.6 s of it 29 pipelines compiled at first use (the run skipped the prepare step), so the producer's submission was late, not missing. Not seen in the two runs after it.
 - The shader under [Shaders](#shaders).
 - How long the prepare step's 48,957 pipelines take on a first start has not been measured. A `pso_manifest.tsv` has not been recorded. Combat, later areas, a long session and iOS are not tested; the alias region above has no iPhone answer.
+
+## Android
+
+- The cluster queue: [Work queue between subgroups never drains](../../../docs/reference/shaders.md#work-queue-between-subgroups-never-drains-gpu-reset).
+- `game.tsv` takes the 64 GB alias layout and the low memory keys (6,656 MB reported) from pragmata-android-lab. Not run by us.

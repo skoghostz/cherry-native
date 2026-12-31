@@ -40,3 +40,7 @@ Four domain shaders (`206fe7b9cf850198`, `367e59da4ff9e01d`, `45d00484d7b857e6`,
 - **Eight FSR3 compute shaders with `c[24]` image handles:** same as [Resident Evil 7](../0400101024F7A000/README.md#open); `553260b1942d12f3` logged `B binding cp_i_cb24_44_ has no resolved slot number` at startup before MetalFX took over, with no visible artifact.
 - **Float blend clamp:** the game enables [float blend clamp](../../../docs/reference/nvn-objects.md#float-blend-clamp-nvncommandbuffersetfloatblendclamp), which Metal cannot reproduce on floating-point overflow; no artifact seen in the opening.
 - **Later gameplay, Mac app / iOS IPA builds, and iOS device validation:** not run; the 40 GiB alias reservation requires `com.apple.developer.kernel.extended-virtual-addressing` on iOS (as on [PRAGMATA](../0400C76024710000/README.md#reported-ios-runs)).
+
+## Status in this port
+
+- 2026-12-30: the task / mesh programs, the 128 bindings a stage and the material texture reads are in the translator and the library format. Not run on a phone here.

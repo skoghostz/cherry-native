@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Window backgrounds up to Android 10, plain colours by day and night: Android 10 loads a colour list as a drawable only from res/color/, so the night lists (res/color-night/)
+         closed the app at its first window (issue 68). values-v30 has the themes' own colours -->
+    <color name="cherry_window_bg">@color/pn_classic_bg</color>
+    <color name="cherry_dialog_bg">@color/pn_classic_card</color>
+</resources>

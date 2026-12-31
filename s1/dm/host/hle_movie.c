@@ -1,3 +1,4 @@
+#include <strings.h>
 // The SDK's movie library (subsdk0 = NintendoSDK_movie, Engage): Extractor demuxes, Decoder uses NVIDIA's hardware decoder (NVOMX → NvRmChannelOpen opens the nvdrv device).
 // The host has no nvdrv: the SDK aborts when the decoder thread opens the device. Extractor::SetDataSource returns 0x1000 (the same code the SDK returns when it has no implementation object); Engage's Unity demuxes WebM itself and does not use it.
 // The host takes over Decoder (below; VP8 / VP9 are decoded with libvpx, H.264 with VideoToolbox in hle_movie_avc.c, Vorbis audio with stb_vorbis): Engage's movies are 103 VP9 WebM files under RomFS/Data/StreamingAssets/Movie (2.7 GB, no audio track), and the game does not go on until the opening movie S01F has played.
@@ -100,6 +101,8 @@ typedef struct {
     unsigned long avc_ahead;                     // PEANUTS(upstream-candidate): H.264 pictures handed out with no packet waiting (md_pump)
     unsigned long ncall[24];
 } mdec_t;
+// Hatsune Miku: Project DIVA Mega Mix / MEGA39's: its player needs the SDK's 2 CPU output indices (h_movie_ctor)
+static int md_two_outputs(const char *id) { return id && (!strcasecmp(id, "01001CC00FA1A000") || !strcasecmp(id, "0100F3100DA46000")); }
 static int md_out_limit(const mdec_t *d) { return d->nout_cli ? d->nout_cli : d->nout; }
 static int md_out_can_signal(const mdec_t *d) { return d->noutq && (!d->nout_cli || d->ncli < d->nout_cli); }
 static int md_out_slot_locked(const mdec_t *d, int i) {
@@ -643,7 +646,9 @@ HLE_FORCE("_ZN5movie7DecoderC1ENS_11DecoderTypeENS_19DecoderOutputFormatENS_11De
     // A CPU-mode client sees 2 output indices, as the SDK's port has (25 in native-texture mode), while the decoder keeps its 16 pictures. With all 16 exposed, Hatsune Miku: Project DIVA
     // Mega Mix stopped: its polling thread wakes the output one only when its list of ready and un-copied outputs drops to 7 (nxnative 3e5b0bf3)
     d->nout = !audio ? MD_NOUT_VIDEO : type == MD_TYPE_AAC ? MD_NOUT_AAC : MD_NOUT;
-    if (!audio && mode == MD_MODE_CPU) d->nout_cli = MD_NOUT_VIDEO_CPU;
+    // That game only: 353 did it for every one, and Fire Emblem Engage (0100A6301214E000), whose Unity player holds outputs until it has enough to start, took both and never copied a picture:
+    // a black screen for good, where 352 played (issue 72). 3decker c0df664b0 keeps its smaller count to Project DIVA too
+    if (!audio && mode == MD_MODE_CPU && md_two_outputs(DM_GAME_ID)) d->nout_cli = MD_NOUT_VIDEO_CPU;
     for (int i = 0; i < MD_NIN; i++) { d->in[i] = malloc(MD_INCAP); d->infree[i] = i; }
     d->ninfree = MD_NIN;
     /*PEANUTS 75c1a8cf*/ pthread_mutex_init(&d->pkm, NULL); pthread_cond_init(&d->pkc, NULL);

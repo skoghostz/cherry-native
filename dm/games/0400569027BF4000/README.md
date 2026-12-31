@@ -50,3 +50,7 @@ Measured on the M6 (16 GB), in a 1280x720 window: 60 fps at the title (frame tim
 - One run with the build's host froze at frame 5351 (93 s), as New Game loaded, under `DM_NVN_MAGSCAN` and a frame 0 pass dump; the next run with the same scan went through. Not reproduced.
 - The iPhone: no IPA has been built. Its 7,225 LDTRAM pixel shaders compile as MSL 4.0, which needs iOS 26.
 - The prewarm list (`pso_manifest.tsv`) is empty.
+
+## Android
+
+- The barycentric weights: [Per-vertex attributes without barycentrics](../../../docs/reference/rendering.md#per-vertex-attributes-without-barycentrics-shader_vk_per_vertex). The low memory keys are pull request 59's.

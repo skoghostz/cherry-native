@@ -5,8 +5,46 @@
 #include <stdlib.h>
 #include <string.h>
 
+// An NVN2 control section's capture table, [+0xc4, +0xc8) within the section: a u32 1, then for the +0x54 buffers their strides (u16), streams and entry counts, then per
+// buffer its entries' attributes, first components and component counts. +0xa7 set: each entry is one component, attribute 0x20 + 4 x location + component (Xenoblade
+// Chronicles: Definitive Edition's d17f276da81a0425 drew nothing without it; the layout after nxnative's dmsh_ampere.py transform_feedback, MIT). An output must start at x
+static int nvn2_layout(const uint8_t *c, size_t n, vka_tf_layout *l) {
+    if (n < 0xcc) return 0;
+    uint32_t a, e, one; memcpy(&a, c + 0xc4, 4); memcpy(&e, c + 0xc8, 4);
+    if (!a || a == e) return 0;
+    unsigned bufs = c[0x54], raw = c[0xa7];
+    if (a < 0xcc || e > n || a + 4 + 4 * bufs > e || bufs < 1 || bufs > 4) return 0;
+    memcpy(&one, c + a, 4); if (one != 1) return 0;
+    const uint8_t *streams = c + a + 4 + 2 * bufs, *counts = streams + bufs, *t = counts + bufs;
+    int active = 0;
+    for (unsigned b = 0; b < bufs; b++) {
+        uint16_t stride; memcpy(&stride, c + a + 4 + 2 * b, 2);
+        unsigned cnt = counts[b], words = 0, no = 0;
+        if (streams[b] || !cnt || cnt > 128 || t + 3 * cnt > c + e) return 0;
+        const uint8_t *at = t, *from = t + cnt, *wide = from + cnt; t = wide + cnt;
+        for (unsigned i = 0; i < cnt; i++) {
+            if (!raw) {
+                if (at[i] < 0x20 || at[i] >= 0x40 || from[i] || wide[i] < 1 || wide[i] > 4) return 0;
+                l->location[b][no] = at[i] - 0x20; l->components[b][no++] = wide[i]; words += wide[i];
+                continue;
+            }
+            if (at[i] < 0x20 || at[i] >= 0xa0 || from[i] || wide[i] != 1) return 0;
+            unsigned loc = (at[i] - 0x20u) >> 2, k = at[i] & 3; words++;
+            if (k && no && l->location[b][no - 1] == loc && l->components[b][no - 1] == k) { l->components[b][no - 1]++; continue; }   // the next component of the same output
+            if (k) return 0;
+            l->location[b][no] = (uint8_t)loc; l->components[b][no++] = 1;
+        }
+        if (4 * words != stride) return 0;
+        l->stride[b] = stride; l->count[b] = (uint8_t)no; active++;
+    }
+    return active;
+}
 int vka_tf_layout_read(const uint8_t *ctl, size_t size, vka_tf_layout *l) {
     memset(l, 0, sizeof *l);
+    if (ctl && size >= 0xcc) {
+        uint32_t h[2]; memcpy(h, ctl, sizeof h);
+        if (h[0] == 0x98761234 && h[1] == 0xc9) { int r = nvn2_layout(ctl, size, l); if (!r) memset(l, 0, sizeof *l); return r; }
+    }
     if (!ctl || size < 0x6ec) return 0;
     uint32_t header[2];
     memcpy(header, ctl, sizeof header);

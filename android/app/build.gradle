@@ -34,11 +34,11 @@ def nxVersionCode = providers.gradleProperty('nxVersionCode').getOrElse('1') as 
 def signStore = System.getenv('NX_SIGN_STORE'), signAlias = System.getenv('NX_SIGN_ALIAS'), signPass = System.getenv('NX_SIGN_PASS')
 if (nxLive && !(signStore && signAlias && signPass && new File(signStore).isFile()))
     throw new GradleException('nxLive needs the release key: NX_SIGN_STORE (an existing keystore), NX_SIGN_ALIAS and NX_SIGN_PASS')
-// -PnxMinSdk=31 lowers the APK's minSdk from 33 to 31 (Android 12/12L) for an experimental test build (internal android12 note); the default stays 33. Only 31..33 are accepted.
+// Standard installs on Android 12 (31): there a game needs a GPU driver of Vulkan 1.3, the phone's or a custom one (Readiness says so when it is missing). -PnxMinSdk=33 brings back Android 13.
 // Cherry flavors, one source (as Eden's builds): -PnxFlavor=standard (Adreno and every GPU the standard engines serve) | mali (the Switch 1 replay from
 // dm/gfx/vk_android_mali, NX_VK_MALI in both native projects). -PnxSpoof=ludashi | antutu installs the same app under a benchmark's package name, which some
 // vendors' performance modes (Xiaomi HyperOS and others) recognise; it is a separate app with its own data
-// | legacy (old and weak phones: Android 10+, Vulkan 1.1/1.2 in the Switch 1 replay under NX_VK_LEGACY, no Switch 2 host, no LSFG). Standard stays Android 13+ / Vulkan 1.3.
+// | legacy (old and weak phones: Android 10+, Vulkan 1.1/1.2 in the Switch 1 replay under NX_VK_LEGACY, no Switch 2 host, no LSFG). Standard is Android 12+ with a Vulkan 1.3 driver.
 def nxFlavor = providers.gradleProperty('nxFlavor').getOrElse('standard')
 if (!(nxFlavor in ['standard', 'mali', 'legacy'])) throw new GradleException("nxFlavor must be standard, mali or legacy, not $nxFlavor")
 def nxEdition = 'Cherry Native ' + nxFlavor.capitalize()   // the name the player sees: Cherry Native Standard | Mali | Legacy
@@ -47,7 +47,7 @@ def nxS2 = nxFlavor != 'legacy'   // Legacy carries no Switch 2 host: those phon
 def nxSpoof = providers.gradleProperty('nxSpoof').getOrElse('')
 def nxSpoofIds = [ludashi: 'com.ludashi.benchmark', antutu: 'com.antutu.ABenchMark']
 if (nxSpoof && !nxSpoofIds.containsKey(nxSpoof)) throw new GradleException("nxSpoof must be ludashi or antutu, not $nxSpoof")
-def nxMinSdk = (providers.gradleProperty('nxMinSdk').getOrElse(nxOldAndroid ? '29' : '33') as int)
+def nxMinSdk = (providers.gradleProperty('nxMinSdk').getOrElse(nxOldAndroid ? '29' : '31') as int)
 if (nxMinSdk < (nxOldAndroid ? 29 : 31) || nxMinSdk > 33) throw new GradleException("nxMinSdk must be ${nxOldAndroid ? 29 : 31}..33 for the $nxFlavor flavor, not $nxMinSdk")
 def nxLabelArg = providers.gradleProperty('nxLabel').getOrElse(nxApp ? "Banana Native $nxApp" : '')
 def nxLabel = nxLabelArg == 'Cherry Native' ? nxEdition : nxLabelArg   // the release builds pass "Cherry Native": the flavor's full name

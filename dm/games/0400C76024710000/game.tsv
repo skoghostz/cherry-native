@@ -25,13 +25,19 @@ zip_store	.pak:.metallib
 
 # ---- Memory ----
 # the NPDM declares 20 MB of system resource (virtual address memory) and main sets a heap: a 5 GB block with a large alias region; the heap check sizes the heap region from the heap the game asks for
-mem_reserve	0x140000000
-mem_alias	0x118000000
+# in its first 15 s in nnMain the game reserves 38.41 GB in the alias region (32 GB + 6.27 GB): the Android 64 GB alias layout
+mem_reserve	0x1200000000
+mem_alias	0x1000000000
 mem_stack	0x10000000
 # the sdk is built for the Switch 2 (spec: Ounce): its 9 GB pool
 app_pool	0x240000000
 # the NPDM declares 20 MB of system resource
 sys_resource	0x1400000
+# phones with 12 GB or less (vka_lowram.h; DM_VK_LOW_RAM=0 turns them off): large pools placed by parts, a smaller texture cache, and 6.5 GB reported to the game. It sizes its
+# graphics allocator once from that figure: 5.5 GB ended in an abort at an atlas resize after the first boss (pragmata-android-lab)
+low_ram_place_part_mb	256
+low_ram_img_cache_max_mb	1024
+low_ram_app_pool_mb	6656
 
 # ---- Shader split ----
 # RE Engine: the shaders are SDF definitions inside the KPKA PAKs (shader_split.py kpka_jobs / sdf_shaders), as in Monster Hunter Rise's and PRAGMATA's profiles
@@ -47,3 +53,5 @@ depth_mode	zero
 # address regions: 2026-11-10, in its first 15 s in nnMain the game's regions reach alias +38.41 GB, past the profile's 4.38 GB alias region, the iPhone layout: the request returning to main+0x12de5a4 takes 32.00 GB: a smaller one works only if its allocator places nothing by fixed offsets; the request returning to main+0x14cda60 takes 6.27 GB: a smaller one works only if its allocator places nothing by fixed offsets (docs/reference/memory.md, Virtual address memory and the alias region) (rewrite 6d87e4dc95ee)
 # The RE Engine's prepass and material vertex shaders give depths a few ulps apart on mobile drivers: EQUAL drawn as LEQUAL / GEQUAL (docs/reference/rendering.md)
 depth_eq_relax	1
+# the engine reaches its buffers by address: one over several pieces of its virtual pool is bound whole (docs/env_switches.tsv DM_VK_SSBO_OPEN)
+ssbo_open	1

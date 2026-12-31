@@ -38,3 +38,5 @@ shader_note	0400101024F7A000 shaders
 depth_mode	zero
 # The RE Engine's prepass and material vertex shaders give depths a few ulps apart on mobile drivers: EQUAL drawn as LEQUAL / GEQUAL (docs/reference/rendering.md)
 depth_eq_relax	1
+# the engine reaches its buffers by address: one over several pieces of its virtual pool is bound whole (docs/env_switches.tsv DM_VK_SSBO_OPEN)
+ssbo_open	1

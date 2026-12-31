@@ -88,12 +88,12 @@ static int sg_find(uintptr_t a) {   // the last segment with lo <= a, or -1; cal
     while (lo <= hi) { int m = (lo + hi) / 2; if (g_sg[m].lo <= a) { hit = m; lo = m + 1; } else hi = m - 1; }
     return hit;
 }
+static _Atomic uint64_t g_uids;   // segment numbers given (a segment whose buffer is sparse takes its own before its bind is queued: place)
 static void sg_insert(const seg_t *s) {   // caller holds g_rw for writing
-    static uint64_t uids;
     atomic_fetch_add(&g_sg_gen, 1);
     if (g_nsg == g_sgcap) { g_sgcap = g_sgcap ? g_sgcap * 2 : 64; g_sg = realloc(g_sg, (size_t)g_sgcap * sizeof *g_sg); }
     int i = sg_find(s->lo) + 1; memmove(&g_sg[i + 1], &g_sg[i], (size_t)(g_nsg - i) * sizeof *g_sg); g_sg[i] = *s; g_nsg++;
-    if (!g_sg[i].uid) g_sg[i].uid = ++uids;
+    if (!g_sg[i].uid) g_sg[i].uid = atomic_fetch_add(&g_uids, 1) + 1;
 }
 
 // ---------- Swaps and the threads that meet them ----------
@@ -579,7 +579,7 @@ static void prefault(uintptr_t lo, uintptr_t hi) {
 // there), as if a value the GPU writes and the game polls for never arrives (2026-11-13; open)
 static void fd_alias_gpu_probe(void) {
     static int done; if (done) return; done = 1;
-    const size_t n = 65536, nw = n / 4; vka_fd_memory ex; VkResult r = vka_fd_create(&vk, V.pd, V.dev, &V.memp, n, V.bda, V.vw_mask, &ex);
+    const size_t n = 65536, nw = n / 4; vka_fd_memory ex; VkResult r = vka_fd_create(&vk, V.pd, V.dev, &V.memp, n, V.bda, V.vw_mask, UINT32_MAX, &ex);
     if (r) { VLOG("exported alias GPU probe: no allocation (%d)", r); return; }
     volatile uint32_t *al = mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_SHARED, ex.fd, 0);
     VkBuffer sb = VK_NULL_HANDLE; VkDeviceMemory sm = VK_NULL_HANDLE; volatile uint32_t *sp = NULL; VkCommandPool cp = VK_NULL_HANDLE; VkCommandBuffer cb = VK_NULL_HANDLE; VkFence fe = VK_NULL_HANDLE;
@@ -728,9 +728,9 @@ void vka_mem_phys_pool(const void *mem, uint64_t size, int add) {
     pthread_mutex_unlock(&g_physmu);
 }
 static int in_phys(uintptr_t lo, uintptr_t hi) {
-    int r = 0; pthread_mutex_lock(&g_physmu);
-    for (int i = 0; i < g_nphys && !r; i++) r = lo >= g_phys[i].lo && hi <= g_phys[i].hi;
-    pthread_mutex_unlock(&g_physmu); return r;
+    pthread_mutex_lock(&g_physmu);
+    for (int i = 0; i < g_nphys && lo < hi; i++) if (lo >= g_phys[i].lo && lo < g_phys[i].hi) { lo = g_phys[i].hi; i = -1; }   // (parts joined over neighbouring physical pools count too)
+    pthread_mutex_unlock(&g_physmu); return lo >= hi;
 }
 int vka_mem_in_phys(uint64_t lo, uint64_t hi) {   // [lo, hi) meets an NVN physical pool (vka_tex.c sp_gpu_landed)
     int r = 0; pthread_mutex_lock(&g_physmu);
@@ -738,9 +738,51 @@ int vka_mem_in_phys(uint64_t lo, uint64_t hi) {   // [lo, hi) meets an NVN physi
     pthread_mutex_unlock(&g_physmu); return r;
 }
 static uint32_t seg_type(uintptr_t lo, uintptr_t hi, uint32_t bits) {   // the memory type a segment over [lo, hi) is allocated in
-    static int on = -1; if (on < 0) on = VKA_ENV("DM_VK_VWIN_TYPE", 0);   // (opt-in: 350test14's Qualcomm picture was worse with it on by default)
+    // On for the profiles with ssbo_open: without it Qualcomm's driver refuses every window and Resident Evil 4's materials and later indices are cut (354v3 on 891.14: Leon and the ground black)
+    static int on = -1; if (on < 0) on = VKA_ENV("DM_VK_VWIN_TYPE", DM_GAME_SSBO_OPEN);
     if (on && V.vw_type != UINT32_MAX && (bits >> V.vw_type & 1) && in_phys(lo, hi)) return V.vw_type;
     return V.guest_type;
+}
+// A driver whose ordinary buffers do not take the sparse buffers' type (Qualcomm 891.14 on the Adreno 830, which places pools by placed maps: with DM_VK_VWIN_TYPE on, every physical
+// pool still went to the guest type without a word, and no window was ever bound: Resident Evil 4 on 354v4, black materials and torn meshes) gets a sparse buffer for the segment
+// itself, bound whole to memory of that type. The bind is queued with the windows' (vks_buf_bind), so it runs before the first submission that can name the buffer.
+// Whether memory of the type takes a placed map and keeps its bytes there is asked once, on 64 KiB. VK_NULL_HANDLE: not possible, the guest type as before
+static int vw_type_maps(void) {
+    static _Atomic int known = -1; int v = atomic_load(&known); if (v >= 0) return v;
+    const size_t n = 65536; size_t al = V.placed_align > 4096 ? (size_t)V.placed_align : 4096; v = 0;
+    VkDeviceMemory m = VK_NULL_HANDLE; void *p = NULL, *res = MAP_FAILED; VkResult r = VK_ERROR_FEATURE_NOT_PRESENT;
+    VkMemoryAllocateFlagsInfo af = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO, .flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT};
+    VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .pNext = V.bda ? &af : NULL, .allocationSize = n, .memoryTypeIndex = V.vw_type};
+    if (V.placed && vk.vkMapMemory2KHR && vk.vkUnmapMemory2KHR && !(r = vk.vkAllocateMemory(V.dev, &ai, NULL, &m)) && !(r = vk.vkMapMemory(V.dev, m, 0, VK_WHOLE_SIZE, 0, &p)) && p) {
+        ((volatile uint32_t *)p)[0] = 0x5eed1234; ((volatile uint32_t *)p)[n / 4 - 1] = 0xc0ffee00; vk.vkUnmapMemory(V.dev, m);
+        res = mmap(NULL, n + al, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (res != MAP_FAILED) {
+            uintptr_t at = ((uintptr_t)res + al - 1) & ~(uintptr_t)(al - 1); void *q = NULL;
+            VkMemoryMapPlacedInfoEXT pi = {VK_STRUCTURE_TYPE_MEMORY_MAP_PLACED_INFO_EXT, .pPlacedAddress = (void *)at};
+            VkMemoryMapInfoKHR mi = {VK_STRUCTURE_TYPE_MEMORY_MAP_INFO_KHR, .pNext = &pi, .flags = VK_MEMORY_MAP_PLACED_BIT_EXT, .memory = m, .size = VK_WHOLE_SIZE};
+            if (!(r = vk.vkMapMemory2KHR(V.dev, &mi, &q))) {
+                v = q == (void *)at && ((volatile uint32_t *)q)[0] == 0x5eed1234 && ((volatile uint32_t *)q)[n / 4 - 1] == 0xc0ffee00;
+                VkMemoryUnmapInfoKHR ui = {VK_STRUCTURE_TYPE_MEMORY_UNMAP_INFO_KHR, .memory = m}; vk.vkUnmapMemory2KHR(V.dev, &ui);
+            }
+        }
+    }
+    if (m) vk.vkFreeMemory(V.dev, m, NULL);
+    if (res != MAP_FAILED) munmap(res, n + al);
+    if (!v) VRED("physical pools: memory type %u takes no placed map (%d): they stay in the guest type %u, buffers across two of them are cut", V.vw_type, r, V.guest_type);
+    atomic_store(&known, v); return v;
+}
+static VkBuffer seg_sparse_buffer(uintptr_t lo, uintptr_t hi, uint32_t bits, VkMemoryRequirements *mr) {   // bits: the types the ordinary buffer over [lo, hi) takes
+    if (V.vw_type == UINT32_MAX || bits >> V.vw_type & 1 || seg_type(lo, hi, 1u << V.vw_type) != V.vw_type || (hi - lo) % 65536 || !vks_timeline() || !vw_type_maps()) return VK_NULL_HANDLE;
+    VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .flags = VK_BUFFER_CREATE_SPARSE_BINDING_BIT | VK_BUFFER_CREATE_SPARSE_RESIDENCY_BIT, .size = hi - lo, .usage = vka_guest_usage(V.bda)};
+    VkBuffer b = VK_NULL_HANDLE; VkResult r = vk.vkCreateBuffer(V.dev, &bi, NULL, &b);
+    if (r) { VRED_ONCE("physical pools: a sparse buffer over one is not made (%d): guest memory type, cut at its end", r); return VK_NULL_HANDLE; }
+    vk.vkGetBufferMemoryRequirements(V.dev, b, mr);
+    int ok = (mr->memoryTypeBits >> V.vw_type & 1) && mr->size == hi - lo && mr->alignment && 65536 % mr->alignment == 0;
+    static _Atomic int said; if (!atomic_exchange(&said, 1))
+        VLOG("physical pools: ordinary buffers take memory types %#x, not type %u: theirs are sparse buffers bound whole: %s (types %#x, alignment %llu)", bits, V.vw_type, ok ? "on" : "not possible",
+             mr->memoryTypeBits, (unsigned long long)mr->alignment);
+    if (!ok) { vk.vkDestroyBuffer(V.dev, b, NULL); return VK_NULL_HANDLE; }
+    return b;
 }
 static int seg_sparse_ok(uint32_t type) { return type != UINT32_MAX && (V.vw_mask >> type & 1); }
 // Exported memory may be bound to a sparse buffer made for the same handle type only: whether the driver has such buffers (asked once; vw_new makes the windows that way)
@@ -758,6 +800,16 @@ static int vw_external(void) {
     atomic_store(&on, v); return v;
 }
 static int fd_sparse_ok(const vka_fd_memory *m) { return !m->dedicated && seg_sparse_ok(m->type) && vw_external(); }
+// Exported memory for [lo, hi), n bytes: physical pools in the type seg_type gives them. The alias used to pick its own (cached) type, so DM_VK_VWIN_TYPE did nothing on a driver
+// without placed maps (354v3 on 891.14)
+static VkResult fd_make(uintptr_t lo, uintptr_t hi, VkDeviceSize n, vka_fd_memory *ex) {
+    uint32_t want = seg_type(lo, hi, V.vw_mask);
+    if (want == V.guest_type) return vka_fd_create(&vk, V.pd, V.dev, &V.memp, n, V.bda, V.vw_mask, UINT32_MAX, ex);
+    VkResult r = vka_fd_create(&vk, V.pd, V.dev, &V.memp, n, V.bda, V.vw_mask, want, ex);
+    if (r) { VRED_ONCE("exported memory of type %u for a physical pool: %d; the usual type is taken", want, r); r = vka_fd_create(&vk, V.pd, V.dev, &V.memp, n, V.bda, V.vw_mask, UINT32_MAX, ex); }
+    else { static _Atomic int said; if (!atomic_exchange(&said, 1)) VLOG("exported memory of the physical pools: type %u asked, type %u taken, dedicated %d: windows %s", want, ex->type, ex->dedicated, fd_sparse_ok(ex) ? "possible" : "not possible"); }
+    return r;
+}
 // Offset zero is all the normal alias probe covers. Check the exact offset and length on the new
 // allocation before touching guest memory. The placement copy overwrites both probe words.
 static int alias_tail_ok(const vka_fd_memory *ex, uint32_t head, size_t n) {
@@ -783,15 +835,15 @@ static int place(uintptr_t lo, uintptr_t hi, VkDeviceSize *grow, uint32_t head) 
 #ifdef NX_VK_MALI
     if (V.mali_staging) return place_shadow(lo, hi);
 #endif
-    vka_fd_memory exported = {.fd = -1};
+    vka_fd_memory exported = {.fd = -1}; int whole_bind = 0;   // whole_bind: s.buf is a sparse buffer (seg_sparse_buffer), bound below
     if (V.fd_alias) {
         fd_alias_gpu_probe();
-        r = vka_fd_create(&vk, V.pd, V.dev, &V.memp, n + head, V.bda, V.vw_mask, &exported);
+        r = fd_make(lo, hi, n + head, &exported);
         if (head && (r || !alias_tail_ok(&exported, head, n))) {
             if (!r) vka_fd_destroy(&vk, V.dev, &exported);
             VLOGQ(mem, "pool join: ordinary placement (combined allocation %d or offset alias unavailable)", r);
             head = 0;
-            r = vka_fd_create(&vk, V.pd, V.dev, &V.memp, n, V.bda, V.vw_mask, &exported);
+            r = fd_make(lo, hi, n, &exported);
         }
         if (r) { VRED("pool memory %#lx+%#llx: exported allocation %d", (unsigned long)lo, (unsigned long long)n, r); return 0; }
         s.buf = exported.buf; s.mem = exported.mem; s.fd_alias = 1; s.sparse_ok = fd_sparse_ok(&exported);
@@ -799,6 +851,13 @@ static int place(uintptr_t lo, uintptr_t hi, VkDeviceSize *grow, uint32_t head) 
         if (!(s.buf = seg_buffer(n))) { VRED("pool memory %#lx+%#llx: vkCreateBuffer failed", (unsigned long)lo, (unsigned long long)n); return 0; }
         VkMemoryRequirements mr; vk.vkGetBufferMemoryRequirements(V.dev, s.buf, &mr);
         uint32_t ty = seg_type(lo, hi, mr.memoryTypeBits);
+        VkMemoryRequirements smr; VkBuffer sb = seg_sparse_buffer(lo, hi, mr.memoryTypeBits, &smr);
+        if (sb) {   // (its memory first: without it the ordinary buffer and the guest type stay)
+            VkMemoryAllocateFlagsInfo sf = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO, .flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT};
+            VkMemoryAllocateInfo sa = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .pNext = V.bda ? &sf : NULL, .allocationSize = smr.size, .memoryTypeIndex = V.vw_type};
+            if (vk.vkAllocateMemory(V.dev, &sa, NULL, &s.mem)) { s.mem = VK_NULL_HANDLE; vk.vkDestroyBuffer(V.dev, sb, NULL); sb = VK_NULL_HANDLE; }
+            else { vk.vkDestroyBuffer(V.dev, s.buf, NULL); s.buf = sb; mr = smr; ty = V.vw_type; }
+        }
         if (ty == UINT32_MAX || !(mr.memoryTypeBits >> ty & 1)) {
             VRED("pool memory %#lx+%#llx: the buffer takes types %#x, not the guest type %u", (unsigned long)lo, (unsigned long long)n, mr.memoryTypeBits, ty);
             vk.vkDestroyBuffer(V.dev, s.buf, NULL); return 0;
@@ -806,12 +865,12 @@ static int place(uintptr_t lo, uintptr_t hi, VkDeviceSize *grow, uint32_t head) 
         if (mr.size > n && !V.placed_range) { if (grow) *grow = mr.size; vk.vkDestroyBuffer(V.dev, s.buf, NULL); return 0; }   // a whole-memory map would cover bytes past the range
         VkMemoryAllocateFlagsInfo af = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO, .flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT};
         VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .pNext = V.bda ? &af : NULL, .allocationSize = mr.size, .memoryTypeIndex = ty};
-        s.sparse_ok = seg_sparse_ok(ty);
-        if ((r = vk.vkAllocateMemory(V.dev, &ai, NULL, &s.mem))) {
+        s.sparse_ok = seg_sparse_ok(ty); whole_bind = sb != VK_NULL_HANDLE;
+        if (!whole_bind && (r = vk.vkAllocateMemory(V.dev, &ai, NULL, &s.mem))) {
             if (n <= V.max_alloc || !V.max_alloc) VRED("pool memory %#lx+%#llx: vkAllocateMemory %d (%.2f GiB placed so far)", (unsigned long)lo, (unsigned long long)n, r, g_placed_bytes / 1073741824.0);
             vk.vkDestroyBuffer(V.dev, s.buf, NULL); return 0;
         }
-        vk.vkBindBufferMemory(V.dev, s.buf, s.mem, 0);
+        if (!whole_bind) vk.vkBindBufferMemory(V.dev, s.buf, s.mem, 0);
     }
     p1 = mono_ns(); g_ph[0] += p1 - p0;
     prot_warm(lo, hi);
@@ -867,6 +926,10 @@ static int place(uintptr_t lo, uintptr_t hi, VkDeviceSize *grow, uint32_t head) 
     if (!ok) { VRED("pool memory %#lx+%#llx: placed map %d, the driver mapped it at %p", (unsigned long)lo, (unsigned long long)n, r, s.fd_alias ? p : q_placed); if (s.fd_alias) vk.vkUnmapMemory(V.dev, s.mem); vk.vkDestroyBuffer(V.dev, s.buf, NULL); vk.vkFreeMemory(V.dev, s.mem, NULL); return 0; }
     if (V.bda) { VkBufferDeviceAddressInfo bai = {VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO, .buffer = s.buf}; s.bda = vk.vkGetBufferDeviceAddress(V.dev, &bai); }
     if (s.bda) s.bda += s.head;
+    if (whole_bind) {   // queued before the segment can be looked up, so before any submission that names its buffer
+        s.uid = atomic_fetch_add(&g_uids, 1) + 1;
+        if (!vks_buf_bind(s.buf, 0, n, s.mem, 0, s.uid)) VRED("pool memory %#lx+%#llx: the bind of its sparse buffer was not queued: the GPU reads nothing there", (unsigned long)lo, (unsigned long long)n);
+    }
     if (!lock_whole()) pthread_rwlock_wrlock(&g_rw);
     sg_insert(&s);
     g_placed_bytes += n + s.head; if (g_placed_bytes > g_placed_peak) g_placed_peak = g_placed_bytes; t_place_bytes += n;
@@ -1528,7 +1591,7 @@ uint64_t nvn_sparse_gen(void);
 void mtl_pool_need(const void *addr, uint64_t len, const char *why);
 enum { VW_MAX = 512, VW_PIECES = 256, VW_GRAN = 65536, VW_ZERO = 1 << 20 };   // (350: Resident Evil 4 used all of 24 in its first gameplay frames)
 typedef struct { uint64_t v, n; VkDeviceMemory mem; VkDeviceSize moff; uint64_t uid; } vpiece;   // uid: the segment's (seg_t; 0: the zeroed memory)
-typedef struct { uint64_t lo, hi; VkBuffer buf; uint64_t sg, sp; int np, real, ready, wide, bad; vpiece p[VW_PIECES]; uint64_t sh, size; int skipped, logged; } vwin;   // (real: the pieces of physical memory, np with the zero ones; sh, size, skipped: vw_plan)
+typedef struct { uint64_t lo, hi; VkBuffer buf; uint64_t sg, sp; int np, real, ready, wide, bad, idx; vpiece p[VW_PIECES]; uint64_t sh, size; int skipped, logged; } vwin;   // (real: the pieces of physical memory, np with the zero ones; sh, size, skipped: vw_plan)
 static vwin g_vw[VW_MAX]; static int g_nvw; static pthread_mutex_t g_vwmu = PTHREAD_MUTEX_INITIALIZER;
 static uint64_t vw_up(uint64_t n) { return (n + VW_GRAN - 1) & ~(uint64_t)(VW_GRAN - 1); }
 // The pieces of physical memory (each inside one segment) behind [lo, hi), by virtual address, merged where both the virtual and the memory offsets follow on; -1: a piece the granule
@@ -1746,6 +1809,63 @@ uint64_t vka_vwin_run(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *
     if (w && vw_sync(w) && w->real > 0 && (!w->skipped || vw_holds(w, addr, len))) { *buf = w->buf; *off = addr - w->lo + w->sh; r = len; }
     pthread_mutex_unlock(&g_vwmu);
     return r;
+}
+
+// A storage buffer whose bytes lie in several pieces of physical memory, as one range (DM_VK_SSBO_OPEN). A shader that reaches a buffer through an address in a uniform buffer
+// (DMSH_VK_KIND_SBUF_UBO, vka_bind.c) gives no size, and the range ended with the first piece: the shader's stores past it were dropped and its loads read 0. Resident Evil 4 grows
+// its material buffer in a virtual pool piece by piece: in two logs (2026-12-30) only the materials in the first piece held data, every one past it was zero, and their pixels
+// sampled the 1x1 default texture. A sized range over several pieces was not bound at all. *windowed: *buf is a window's, and the range is not consecutive in physical memory
+#include "vka_ssbo_open.h"
+uint64_t vka_ssbo_run(uint64_t addr, uint64_t size, uint64_t most, VkBuffer *buf, VkDeviceSize *off, uint64_t *physical, int *windowed) {
+    uint64_t want = size && size < most ? size : most, run = vka_buffer_run(addr, want, buf, off, physical);
+    *windowed = 0;
+    if (!run || run >= want || *physical == addr) return run;   // (*physical == addr: not a virtual pool's, or a window already)
+    if (!VKA_ENV("DM_VK_SSBO_OPEN", DM_GAME_SSBO_OPEN)) return run;   // (the profile's ssbo_open: the RE Engine's games)
+    uint64_t len = want;
+    if (!size) {
+        enum { SLOTS = 256 };
+        static _Thread_local struct { uint64_t a, gen, n; } kept[SLOTS];
+        uint64_t gen = nvn_sparse_gen() + 1; typeof(&kept[0]) e = &kept[((addr >> 4) ^ (addr >> 13)) % SLOTS];
+        if (e->a != addr || e->gen != gen) { e->a = addr; e->gen = gen; e->n = vkso_extent(addr, nvn_sparse_run); }
+        len = e->n < most ? e->n : most;
+    }
+    if (len <= run) return run;
+    VkBuffer b; VkDeviceSize o;
+    if (vka_vwin_run(addr, len, &b, &o) != len) return run;
+    static _Atomic int nl; int c = atomic_fetch_add(&nl, 1) + 1;
+    if (c <= 12 || !(c & (c - 1))) VLOG("storage buffer %#llx (%s): %#llx bytes bound over several pieces, the first one holds %#llx (%d such bindings; DM_VK_SSBO_OPEN)", (unsigned long long)addr,
+                                        size ? "sized" : "no size", (unsigned long long)len, (unsigned long long)run, c);
+    *buf = b; *off = o; *windowed = 1;
+    return len;
+}
+
+// The index buffer of an indirect draw (DM_VK_INDEX_OPEN, live, default 1). Its first index and index count are on the GPU, so the draw names only an address, and only the
+// first index was looked up: the buffer bound was the first piece's physical memory, and past that piece the GPU fetched whatever lies next there as indices (a mesh drawn
+// with stretched triangles, another one each run, as the pools' pieces fall). When the pool goes on elsewhere the draw binds a window over the 16 MiB steps from its address
+// on (as far as vkso_extent looks), one window a step for every mesh in it. 1: *buf at *off holds the indices; 0: one piece, not a virtual pool, or no window: as before
+int vka_index_open(uint64_t addr, VkBuffer *buf, VkDeviceSize *off) {
+    enum { SLOTS = 1024, SPAN = 3 * VKSO_STEP };
+    typedef struct { uint64_t a, sp, sg; VkBuffer b; VkDeviceSize o; } slot;
+    static int on = -1; if (on < 0) on = V.sparse_buf && VKA_ENV("DM_VK_VWIN", 1) && vks_timeline();
+    if (!on || !VKA_ENV("DM_VK_INDEX_OPEN", 1) || vka_hung()) return 0;
+    static _Thread_local slot *c; if (!c && !(c = calloc(SLOTS, sizeof *c))) return 0;
+    uint64_t sp = nvn_sparse_gen(), sg = atomic_load_explicit(&g_sg_gen, memory_order_acquire); slot *e = &c[((addr >> 4) ^ (addr >> 14)) % SLOTS];
+    if (e->a == addr && e->sp == sp && e->sg == sg) { *buf = e->b; *off = e->o; return e->b != VK_NULL_HANDLE; }
+    *e = (slot){addr, sp, sg, VK_NULL_HANDLE, 0};
+    uint64_t lo = addr & ~(uint64_t)(VKSO_STEP - 1), hi = lo + SPAN, ph = 0, run = nvn_sparse_run(addr, hi - addr, &ph), n = run ? vkso_extent(addr, nvn_sparse_run) : 0;
+    if (n <= run) return 0;
+    pthread_mutex_lock(&g_vwmu);
+    vwin *w = NULL; uint64_t sh = vw_phase_on() ? vw_phase_at(lo, addr) : 0;
+    for (int i = 0; i < g_nvw && !w; i++) if (g_vw[i].idx && g_vw[i].lo == lo && g_vw[i].sh == sh) w = &g_vw[i];
+    if (!w && (w = vw_new(lo, hi, sh))) w->idx = 1;
+    int ok = w && vw_sync(w) && w->real > 0 && (!w->skipped || vw_holds(w, addr, n));
+    if (ok) { e->b = w->buf; e->o = addr - w->lo + w->sh; }
+    pthread_mutex_unlock(&g_vwmu);
+    static _Atomic int nl, nf;
+    if (!ok) { if (atomic_fetch_add(&nf, 1) < 6) VRED("indirect draw: index buffer %#llx goes on in another piece of memory after %#llx bytes and no window holds it: its later indices are wrong", (unsigned long long)addr, (unsigned long long)run); return 0; }
+    int k = atomic_fetch_add(&nl, 1) + 1;
+    if (k <= 8 || !(k & (k - 1))) VLOG("indirect draw: index buffer %#llx bound over several pieces, %#llx bytes, the first one holds %#llx (%d such lookups; DM_VK_INDEX_OPEN)", (unsigned long long)addr, (unsigned long long)n, (unsigned long long)run, k);
+    *buf = e->b; *off = e->o; return 1;
 }
 
 // Raw global memory's sink (dmsh_abi.h DMSH_GMEM_MAP_*, entry 0's words 6 and 7; vk_android_spv.py gmem_sink): the device address of a buffer of its own that the library's
@@ -2239,7 +2359,7 @@ static int join_alias(int k0, int k1) {
     size_t copy = reuse ? tail->head : n;
     vka_fd_memory ex; VkResult r = VK_SUCCESS;
     if (reuse) ex = (vka_fd_memory){.mem = tail->mem, .buf = tail->buf, .mapped = tail->join_map, .fd = tail->join_fd};
-    else r = vka_fd_create(&vk, V.pd, V.dev, &V.memp, n, V.bda, V.vw_mask, &ex);
+    else r = fd_make(lo, hi, n, &ex);
     if (r) { VRED("joining pool memory %#lx+%#zx (exported alias): no allocation for it (%d; %.2f GiB placed): its %d parts stay apart", (unsigned long)lo, n, r, g_placed_bytes / 1073741824.0, cnt); return 0; }
     seg_t s = {lo, hi, .mem = ex.mem, .buf = ex.buf, .refs = 1, .fd_alias = 1, .sparse_ok = reuse ? tail->sparse_ok : fd_sparse_ok(&ex)};
     seg_t *old = malloc((size_t)cnt * sizeof *old); if (!old) { if (!reuse) vka_fd_destroy(&vk, V.dev, &ex); return 0; }

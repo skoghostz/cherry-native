@@ -84,5 +84,24 @@ class MemberNames(unittest.TestCase):
         self.assertLess(took, 1.0)
 
 
+class Rouleau(unittest.TestCase):
+    def test_bare_network_in_sarc(self):   # Tears of the Kingdom's Switch 2 Edition movie upscaler (roulibr_nvn.dat, Banana Native 6d6cfc24)
+        control = bytearray(0xD8)
+        struct.pack_into('<4sII', control, 0, ss.CTL_MAGIC, 0xC9, 7)
+        struct.pack_into('<Q', control, 0x30, len(control))
+        struct.pack_into('<I', control, 0x44, 0x100)
+        control[0x56] = 5
+        data = struct.pack('<8I', 1, 1, 0x20, 0, 0x20, len(control), 0x100, 0) + control + bytes(0x100)
+        archive = fz.sarc([(b'roulibr_nvn.dat', data)])
+        self.assertTrue(ss.may_hold_shaders(archive))
+        found = []
+        ss.scan_blob(archive, '/rouleau.sarc', found)
+        self.assertEqual([(label, stage) for label, stage, _, _ in found],
+                         [('/rouleau.sarc/roulibr_nvn.dat#ROULIBR@0x20', 'cs')])
+        broken = bytearray(data)
+        struct.pack_into('<I', broken, 0x14, len(control) + 1)
+        self.assertFalse(ss.roulibr_table(broken))
+
+
 if __name__ == '__main__':
     unittest.main()

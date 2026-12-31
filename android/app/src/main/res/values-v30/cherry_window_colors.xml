@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Android 11 and later: the window follows the chosen theme (values/cherry_window_colors.xml) -->
+    <color name="cherry_window_bg">@color/bn_bg</color>
+    <color name="cherry_dialog_bg">@color/bn_card</color>
+</resources>

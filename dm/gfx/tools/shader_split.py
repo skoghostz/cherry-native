@@ -398,6 +398,37 @@ def ndsr_shaders(d, label):
         elif st == 'ps' and prog: BAHS_VAR[prog] = BAHS_VAR[where] = f'{label}#NDSR#{prog.rsplit("@", 1)[1]}'; prog = None
     return out
 
+def roulibr_networks(d, label, tag, version=None):
+    """Compute shaders of a Rouleau pack (roulibr_nvn.dat: Tears of the Kingdom's Switch 2 Edition movie upscaler): control sections that point at their code right after
+    them (+0x30 its length, +0x44 the code's); version: the control's +8 word when the caller knows it (Banana Native 6d6cfc24, MIT)"""
+    out = []
+    for m in re.finditer(re.escape(CTL_MAGIC), d):
+        c = m.start()
+        if c + NVN2_KEY_CTL > len(d) or not nvn2_ctl(d[c:c + NVN2_KEY_CTL]): continue
+        if version is not None and struct.unpack_from('<I', d, c + 8)[0] != version: continue
+        rel, n = struct.unpack_from('<Q', d, c + 0x30)[0], struct.unpack_from('<I', d, c + 0x44)[0]
+        if not rel or not n or c + rel + n > len(d) or rel < 0x68: continue   # (the section must reach its thread group and shared memory)
+        ctl, code = d[c:c + rel], d[c + rel:c + rel + n]
+        st = nvn2_stage(ctl, code)
+        if st is None or check(label, st, ctl, code): continue
+        out.append((f'{label}#{tag}@{c:#x}', st, ctl, code))
+    return out
+
+
+def roulibr_table(d):
+    """A bare Rouleau pack: a {count, 1, table size, 0} header and count {offset, control size, code size, 0} entries, each naming a control section whose own +0x30 / +0x44
+    lengths agree with the entry"""
+    if len(d) < 0x20: return False
+    count, one, table_size, _ = struct.unpack_from('<4I', d)
+    if one != 1 or not 0 < count <= 64 or table_size != 16 + 16 * count or table_size > len(d): return False
+    for offset, ctl_size, code_size, reserved in struct.iter_unpack('<4I', d[16:table_size]):
+        if (reserved or offset & 3 or offset < table_size or ctl_size < 0x68 or not code_size or offset + ctl_size + code_size > len(d)
+                or not nvn2_ctl(d[offset:offset + NVN2_KEY_CTL]) or struct.unpack_from('<Q', d, offset + 0x30)[0] != ctl_size
+                or struct.unpack_from('<I', d, offset + 0x44)[0] != code_size):
+            return False
+    return True
+
+
 def ndve_shaders(d, label):
     """The movie library's video engine pack (Movie/Ndve/Ndve-Nvn2-vid_seq5.dat.zs, The Legend of Zelda: Ocarina of Time, SDK 22: 'NDVE'): NVN2 programs laid out raw, each a 0x48-byte
     control section (version 0x14 at +8; the key takes its first 0x48 bytes) whose code area lies at the section plus +0x30 and is +0x44 bytes long; sections with 0x11 at +8 have no
@@ -3360,8 +3391,8 @@ def ue_ray_module(where, fr, ctl, code):
     # +0x56 are independent. Require both before leaving out an unsupported ray module
     # (stage byte 8 in gfxshaderrt/*.bnsh). Its code need not start with a graphics SPH.
     stage = ctl[0x56] if len(ctl) > 0x56 else None
-    if stage != 8 and fr not in UE_RAY: return False
-    if stage != 8 or fr not in UE_RAY: red(f'{where}: NVN2 stage byte {stage} disagrees with frequency {fr}')
+    if stage != 8: return False   # (frequencies 6 and 7 are also geometry and compute in one numbering, UE_NVN2_FREQ: ue_nvn2_freq checks the stage)
+    if fr not in UE_RAY: red(f'{where}: NVN2 stage byte {stage} disagrees with frequency {fr}')
     if not code: red(f'{where}: empty NVN2 ray module')
     print(f'[RED] {where}: unsupported NVN2 {UE_RAY[fr]} shader (frequency {fr}, stage byte {stage}), left out', flush=True)
     return True
@@ -4113,6 +4144,7 @@ def scan_blob(d, label, out, depth=0, left=None):
     if d[:4] == b'BAHS': out.extend(bahs_shaders(d, label)); return
     if d[:4] == b'NDSR': out.extend(ndsr_shaders(d, label)); return
     if d[:4] == b'NDVE': out.extend(ndve_shaders(d, label)); return
+    if roulibr_table(d): out.extend(roulibr_networks(d, label, 'ROULIBR')); return
     if d[:4] == b'ROUL': out.extend(rouleau_shaders(d, label)); return
     if shaders := sead_prim_shaders(d, label): out.extend(shaders); return
     if d[:len(TFXO)] == TFXO: out.extend(tfxo_shaders(d, label)); return
@@ -4601,6 +4633,15 @@ def iga_shaders(path, rel, found):
             if b'\x91\x68\x86\x19' in d: found += glslc_shaders(d, f'/{rel}/{name}', need=False)
 
 UE_TAG ={'SV': 'vs', 'SH': 'hs', 'SD': 'ds', 'SG': 'gs', 'SP': 'ps', 'SC': 'cs'}
+UE_RT_TAG = {'S3': 6, 'S2': 7, 'S1': 8}   # LSLG ray generation, miss and hit group records (Stellar Blade)
+# EShaderFrequency of an archive's NVN2 records: Unreal Engine 5's, or Unreal Engine 4 with mesh and amplification ahead of hull and domain (FINAL FANTASY VII REBIRTH, 4.26.1)
+UE_NVN2_FREQ = {'ue5': {0: 'vs', 1: 'ms', 2: 'ts', 3: 'ps', 4: 'gs', 5: 'cs'}, 'ue4 mesh': {0: 'vs', 1: 'ms', 2: 'ts', 3: 'hs', 4: 'ds', 5: 'ps', 6: 'gs', 7: 'cs'}}
+_ue_numbering = {}   # archive label -> the numberings every record so far agrees with
+def ue_nvn2_freq(label, fr, st):
+    """Whether a record's own stage fits the archive's numbering: one numbering has to fit every record of the archive"""
+    fits = {n for n in _ue_numbering.get(label, UE_NVN2_FREQ) if UE_NVN2_FREQ[n].get(fr) == st}
+    if fits: _ue_numbering[label] = fits
+    return bool(fits)
 def main_imports(img):   # the names main imports (its dynamic symbols)
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '../../tools')); import nso_syms
     return {s for s, defined, _ in nso_syms.dynsyms(img) if not defined}
@@ -4659,11 +4700,14 @@ def ue_record(label, i, fr, s):
         _, ctl, code = sage
         if ue_ray_module(f'{label}: shader {i}', fr, ctl, code): return None
         st = nvn2_stage(ctl, code)
-        if st not in {0: ('vs',), 1: ('ms',), 2: ('ts',), 3: ('ps',), 4: ('gs',), 5: ('cs',)}.get(fr, ()): red(f'{label}: shader {i} is a {st} shader but has frequency {fr}')
+        if not ue_nvn2_freq(label, fr, st): red(f'{label}: shader {i} is a {st} shader but has frequency {fr}')
         why = check(label, st, ctl, code)
         if why: red(f'{label}: shader {i} ({st}): {why}')
         return f'{label}#UE{i}', st, bytes(ctl), bytes(code)
     tag, ctl, code = rec; st = UE_TAG.get(tag)
+    if fr in UE_RAY and UE_RT_TAG.get(tag) == fr:   # the host has no ray tracing
+        print(f'[RED] {label}: shader {i}: {UE_RAY[fr]} shader (tag {tag}, frequency {fr}), left out', flush=True)
+        return None
     if not st or uepak.FREQ.get(fr) != st: red(f'{label}: shader {i} has tag {tag} but frequency {fr}')
     why = check(label, st, ctl, code)
     if why: red(f'{label}: shader {i} ({st}): {why}')
@@ -4803,18 +4847,24 @@ def mesh_facts(key, st, ctl, code, keys, mesh_pairs):
     # point meshes store it in plane 0, before position), position and the generic vectors. Any other output-map bit (the other system values before position at
     # 0x30..0x35 bits 0..2, colours / clip distances after the generics) would be a plane whose meaning is not known and shift every one after it: none in Mario
     # Kart World 1.8.0's 19 mesh programs or Ocarina of Time's 500
-    if any(code[0x30:0x35]) or code[0x35] & 0x7 or any(code[0x46:0x50]): return warn('its SPH output map has outputs besides the point size, position and the generic vectors, whose planes are not known')
+    # The eight distance slots (byte 0x48, after the generics) are cull distances by the control section's mask at +0x91, codes 144 + slot (Final Fantasy VII Rebirth: 1,069
+    # programs; after Swap2-Native 80d7f77, MIT); clip distances (the mask at +0x90) are not served
+    if any(code[0x30:0x35]) or code[0x35] & 0x7 or any(code[0x46:0x48]) or any(code[0x49:0x50]): return warn('its SPH output map has outputs besides the point size, position, the generic vectors and the clip / cull distances, whose planes are not known')
+    dist = [i for i in range(8) if code[0x48] >> i & 1]
+    if any(not ctl[0x91] >> i & 1 or ctl[0x90] >> i & 1 for i in dist): return warn(f'distance slots {dist} are not all cull distances (control +0x90 {ctl[0x90]:#04x}, +0x91 {ctl[0x91]:#04x})')
     topology = ctl[0x5f]
     if topology not in (1, 3): return warn(f'control +0x5f output topology {topology} (vertices per primitive) is neither points (1) nor triangles (3)')
-    planes = [132] * (code[0x35] >> 3 & 1) + [c for c in range(4) if code[0x35] >> (4 + c) & 1] + [4 + i for i in range(128) if code[0x36 + i // 8] >> (i % 8) & 1]
+    planes = [132] * (code[0x35] >> 3 & 1) + [c for c in range(4) if code[0x35] >> (4 + c) & 1] + [4 + i for i in range(128) if code[0x36 + i // 8] >> (i % 8) & 1] + [144 + i for i in dist]
     layout = [maxv, maxp, payload, *planes]
     second = struct.unpack_from('<I', ctl, 0x64)[0]
     if second and len(code) < second + 0x50: return warn(f'control +0x64 {second:#x} is past its code area ({len(code):#x} bytes)')
     h = code[second:second + 0x50] if second else bytes(0x50)
     # The system values come before the generics: the primitive id (byte 0x35 bit 0, attribute 0x60) is value 133, the pixel shader's gl_PrimitiveID (Fast Fusion's 31 mesh
     # programs write it and nothing else per primitive); the layer, viewport and the rest are not known from any mesh program
-    if any(h[0x30:0x35]) or h[0x35] & 0xe or any(h[0x46:0x50]): return warn('its per-primitive header has outputs besides the primitive id, position and the generic vectors')
-    prim = (133,) * (h[0x35] & 1) + tuple(c for c in range(4) if h[0x35] >> (4 + c) & 1) + tuple(4 + i for i in range(128) if h[0x36 + i // 8] >> (i % 8) & 1)
+    # The viewport mask (byte 0x4f bit 0, attribute 0x3a0) comes after the generics: value 134 (Final Fantasy VII Rebirth: 306 programs)
+    if any(h[0x30:0x35]) or h[0x35] & 0xe or any(h[0x46:0x4f]) or h[0x4f] & 0xfe: return warn('its per-primitive header has outputs besides the primitive id, position, the generic vectors and the viewport mask')
+    if topology == 1 and (dist or h[0x4f] & 1): return warn('a point mesh program with a cull distance or a viewport mask is not known')
+    prim = (133,) * (h[0x35] & 1) + tuple(c for c in range(4) if h[0x35] >> (4 + c) & 1) + tuple(4 + i for i in range(128) if h[0x36 + i // 8] >> (i % 8) & 1) + (134,) * (h[0x4f] & 1)
     # PerPrimitiveEXT applies to a whole location. Flat alone does not say per primitive: per-vertex values and the defaults at unwritten locations can be flat too, and the
     # pixel shaders of one mesh may read different subsets of its outputs (Jamboree TV). So check only what each one reads at a per-primitive location
     primitive_locations = {(c - 4) // 4 for c in prim if 4 <= c < 132}

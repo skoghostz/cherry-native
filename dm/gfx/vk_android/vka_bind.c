@@ -116,7 +116,7 @@ static inline __attribute__((always_inline)) int walk(const vka_bstate *s, const
         unsigned raw_sampler = 0;
         for (unsigned k = 0; k < cnt; k++) {
             if (n >= max) return refuse(why, whyn, "more than %d descriptors", max);
-            vka_res r = {VKA_R_NULL, b->desc, b->flags, b->dim, b->binding, (uint16_t)k, 0, 0, 0, 0, 0};
+            vka_res r = {.what = VKA_R_NULL, .desc = b->desc, .flags = b->flags, .dim = b->dim, .binding = b->binding, .elem = (uint16_t)k, .kind = b->kind};
             int reg = b->reg;
             int noslot = (b->flags & DMSH_VK_BF_NOSLOT) || reg < 0;
             switch (b->kind) {
@@ -231,8 +231,10 @@ static uint32_t driver_handle(const vka_bstate *s, uint64_t h, int pool, enum di
 
 static int c0_ssbo_base(int st) { return st == 0 ? DMSH_C0_SSBO_VS : st == 1 ? DMSH_C0_SSBO_PS : st == 2 ? DMSH_C0_SSBO_GS : st == 4 ? DMSH_C0_SSBO_DS : st == 5 ? DMSH_C0_SSBO_CS : st == 6 ? DMSH_C0_SSBO_TS : st == 7 ? DMSH_C0_SSBO_MS : -1; }
 
-// The pixel stage's sample table (nvn_mtl.m c0_sample_rows): one byte per sample, x in the low nibble and y in the high one in 1/16 pixel, at Vulkan's standard sample locations
-static void c0_sample_rows(uint8_t *d, uint32_t samples) {
+// The pixel stage's sample table (nvn_mtl.m c0_sample_rows): one byte per sample, x in the low nibble and y in the high one in 1/16 pixel, at Vulkan's standard sample locations.
+// NVN2's table holds each nibble as a signed offset from the pixel centre: the corner form with bit 3 flipped, 0x00 for one sample. Its shaders flip it back ((byte ^ 0x88) nibbles / 16 - 0.5),
+// so the corner form put every sample position, and the motion the materials write from it, half a pixel off (Swap2-Native, from nxnative 224ecb18; Resident Evil 4 has the same readers)
+static void c0_sample_rows(uint8_t *d, uint32_t samples, int nvn2) {
     static const uint8_t pos[5][16] = {
         {0x88},
         {0xCC, 0x44},
@@ -243,7 +245,9 @@ static void c0_sample_rows(uint8_t *d, uint32_t samples) {
     if (samples < 1 || samples > 16 || (samples & (samples - 1))) samples = 1;
     int l = __builtin_ctz(samples);
     uint32_t info[4] = {samples - 1, (uint32_t)l, 0, 0};
-    memcpy(d + DMSH_C0_SAMPLE_TABLE, pos[l], DMSH_C0_SAMPLE_BYTES); memcpy(d + DMSH_C0_SAMPLE_INFO, info, sizeof info);
+    _Static_assert(DMSH_C0_SAMPLE_BYTES == sizeof pos[0], "the sample table's size");
+    for (int i = 0; i < DMSH_C0_SAMPLE_BYTES; i++) d[DMSH_C0_SAMPLE_TABLE + i] = (uint8_t)(pos[l][i] ^ (nvn2 && i < (int)samples ? 0x88 : 0));
+    memcpy(d + DMSH_C0_SAMPLE_INFO, info, sizeof info);
 }
 
 size_t vka_drv_size(int st, int bank) { return bank == DMSH_PUSH_BANK ? nvn_push_size(st == 5) : DMSH_DRV_SIZE; }
@@ -268,7 +272,11 @@ void vka_drv_fill_stage(const vka_bstate *s, int st, int bank, int pool, uint8_t
             memcpy(d + base + DMSH_C0_ROW * r, &a, 8); memcpy(d + base + DMSH_C0_ROW * r + 8, &n, 4);
         }
         if (st != 5) { const float max_point = 2047.0f; memcpy(d + DMSH_C0_POINT_SIZE, &max_point, 4); memcpy(d + DMSH_C0_BASE_INSTANCE, &s->base_instance, 4); }
-        if (st == 1) c0_sample_rows(d, s->samples);
+        if (st == 7) {
+            _Static_assert(VKA_C0_MESH_GROUPS_X + 4 <= DMSH_DRV_SIZE, "the 3D mesh draw's count lies in the driver segment");
+            memcpy(d + VKA_C0_MESH_GROUPS_X, &s->mesh_x, 4);
+        }
+        if (st == 1) c0_sample_rows(d, s->samples, s->nvn2 != 0);
         if (st == 5) {
             memcpy(d + DMSH_C0_DISPATCH, s->dispatch, 12);
             // NVN2's compute driver segment keeps the counts at c0 + 4 too (x, y, z), below the per-shader layout the translator remaps from 0x10 (InstEmitAmpere.AMapC0):

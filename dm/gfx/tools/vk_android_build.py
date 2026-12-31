@@ -387,7 +387,7 @@ for _k, _f in FACTS.items():
     _s = set()
     if -1 in _l[3:]:
         _e = _l.index(-2, _l.index(-1, 3)) if -2 in _l[_l.index(-1, 3):] else len(_l)
-        _s = {spv.PRIMITIVE_ID if c == 133 else (c - 4) // 4 for c in _l[_l.index(-1, 3) + 1:_e] if c >= 4}
+        _s = {spv.PRIMITIVE_ID if c == 133 else (c - 4) // 4 for c in _l[_l.index(-1, 3) + 1:_e] if c >= 4 and c != 134}   # (134: the viewport mask, no input)
     for _p in _f.get('pair', ()): MESH_PRIM[_p] |= _s; _prim_of[_p][_k] = _s
 for _p, _m in _prim_of.items():   # every mesh program drawn with one pixel shader must write the same inputs per primitive, or one of them mismatches its decorations
     if len({frozenset(s) for s in _m.values()}) > 1: print(f'[RED] pixel shader {_p}: its mesh programs write different inputs per primitive ' + ', '.join(f'{k} {sorted(s)}' for k, s in sorted(_m.items())), flush=True)
@@ -676,6 +676,7 @@ def finish(key, w, job, c1):
     try: place(stage, binds, m)
     except ValueError as e: return 'reflection failed', str(e)[:160], None
     tables, runs = {e['id'] for e in binds if e['kind'] == abi.KIND_GMEM_MAP}, {}
+    if stage in ('ps', 'cs') and not hmma: spv.group_raw_global(m, tables)   # loads at one base share one table search (vk_android_spv.py group_raw_global)
     if not hmma: spv.cache_raw_loads(m, tables, runs)   # the raw load helpers' runs read at once from the pool entry kept last (vk_android_spv.py cache_raw_loads)
     if stage == 'vs' and not hmma: spv.direct_raw_loads(m, tables, runs)   # a straight main's loads read direct through entries found once a draw (vk_android_spv.py direct_raw_loads)
     pad = []
@@ -683,13 +684,17 @@ def finish(key, w, job, c1):
         want_in = set().union(*[PS_INPUTS.get(p, set()) for p in PAIRS.get(key, ())]) if PAIRS.get(key) else set()
         pad = spv.init_outputs(m, want_in)
     elif stage == 'ps':
-        spv.per_vertex_inputs(m)   # 350: LDTRAM's per-vertex reads as PerVertexKHR arrays at their attribute's location, before the paired vertex shaders read the inputs below
+        (spv.per_vertex_native if GAME.get('shader_vk_per_vertex', '0') == '1' else spv.per_vertex_inputs)(m)   # 350: LDTRAM's per-vertex reads as PerVertexKHR arrays at their attribute's location, before the paired vertex shaders read the inputs below
         PS_INPUTS[key] = set(m.io(spv.SC_INPUT))
     prim = spv.per_primitive_inputs(m, MESH_PRIM[key]) if stage == 'ps' and key in MESH_PRIM else []
     gl = stage in ('vs', 'ds', 'gs') and spv.gl_depth(m, VK['SPEC_GL_DEPTH'])
     if stage == 'ms':   # the translator adds the constant itself (job gl_depth_spec: a mesh program may not read its outputs back)
         gl = any(d.get(spv.DEC_SPEC_ID) == [VK['SPEC_GL_DEPTH']] for d in m.decos.values())
     alpha = stage == 'ps' and spv.alpha_test(m, VK['SPEC_ALPHA_FUNC'])
+    queue = spv.find_persistent_queue(m) if stage == 'cs' else None   # PRAGMATA's cluster queue (vk_android_spv.py "Persistent work queues")
+    if queue is not None:
+        spv.order_persistent_queue(m, queue)
+        spv.cap_non_barrier_loops(m, 4096)
     spv.nonuniform_arrays(m, readonly_storage(binds, res))
     mods = [(VK['MOD_BASE'], m.data())]
     uint_mask = 0
@@ -1074,6 +1079,18 @@ def fin(key, bd, job, c1, xerr):
 def stopped(): return False   # (a worker's says whether the parent wants it to stop: serve)
 
 
+def nvn2_job(job, stage, rec):
+    """What this build adds to an NVN2 shader's job (dmsh_build.py job_for) from its control section: a compute shader's push blocks 2..7 (+0xab..+0xb0, words; after the
+    push words, 'nvn2_cs' 8..13) and a mesh program's shared area after its planes (+0x5c, bytes: 'mesh_shared'; both after Swap2-Native 80d7f77, MIT)"""
+    if stage not in ('cs', 'ms') or not (job.get('nvn2_cs') or job.get('mesh')): return
+    ci = rec.find(bytes.fromhex('34127698'))   # (as job_for finds it)
+    if ci < 0: return
+    if stage == 'cs' and len(job.get('nvn2_cs') or ()) == 8: job['nvn2_cs'] = [*job['nvn2_cs'], *(4 * b for b in rec[ci + 0xab:ci + 0xb1])]
+    if stage == 'ms':
+        n = struct.unpack_from('<H', rec, ci + 0x5c)[0]
+        if n: job['mesh_shared'] = n
+
+
 def run_batch(batch, count=True):
     """Translate a batch of shaders in one translator call, finish each (fin) and write its result file (count: they are in the progress's total)"""
     bd = tempfile.mkdtemp(prefix='b_', dir=w); jobs, c1s = {}, {}
@@ -1082,6 +1099,7 @@ def run_batch(batch, count=True):
         jobs[key], c1s[key] = NS['job_for'](key, name, _rec(name, k), bd)
         jobs[key].update(ANSWERS)
         if STAGE_OF[key] == 'ms': jobs[key]['gl_depth_spec'] = VK['SPEC_GL_DEPTH']
+        nvn2_job(jobs[key], STAGE_OF[key], _rec(name, k))
     r = translate([jobs[k] for k in batch], bd, batch[0])
     xerr = {}
     for ln in r.stderr.splitlines():

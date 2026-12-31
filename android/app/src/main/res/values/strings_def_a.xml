@@ -6,7 +6,4 @@
     <string name="def_a_pick_driver">Choose or import a driver</string>
     <string name="def_a_check_again">Check again</string>
     <string name="def_a_needs_vk13">This phone\'s GPU driver is Vulkan %1$s. The game needs Vulkan 1.3: started with this driver it would crash. A custom driver (Turnip for Adreno, PanVK for Mali) can give Vulkan 1.3.</string>
-    <string name="vk_old_title">Incompatible Vulkan</string>
-    <string name="vk_old_compat">This phone\'s GPU driver is Vulkan %1$s, older than the 1.3 the games are made for. This version can run Switch 1 games on it in a compatibility mode: they may show graphical bugs or close. A custom driver (Turnip, on Adreno) can give Vulkan 1.3.</string>
-    <string name="vk_old_continue">Continue</string>
 </resources>

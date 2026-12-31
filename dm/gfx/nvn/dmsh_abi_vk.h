@@ -37,7 +37,7 @@
 #define DMSH_VK_SET_POOL 1
 #define DMSH_VK_SETS 2
 // Set 0: stage s's resources have bindings s * DMSH_VK_STAGE_BINDINGS + n, n in the translator's order. Stages are numbered as NVN does: compute pipelines use stage 0's range
-#define DMSH_VK_STAGE_BINDINGS 64
+#define DMSH_VK_STAGE_BINDINGS 128   // Resident Evil Requiem's deferred pixel shaders take up to 75
 #define DMSH_VK_STAGE_VS 0
 #define DMSH_VK_STAGE_TCS 1              // NVN tess control (hull)
 #define DMSH_VK_STAGE_TES 2              // NVN tess evaluation (domain)

@@ -316,8 +316,8 @@ public final class MainActivity extends Activity {
         // its own, so on a wide window (a phone sideways) it was cut at the screen's height and did not scroll: it keeps the scrolling page
         // 306: Home is the Peanuts Library, which lays out in Peanuts' scrolling page (Peanuts MainActivity.build: Ui.page(frame, 900 / 1040 wide game page)); the
         // fixed page cut its grid sideways and hid its bottom bar
-        LinearLayout content = wide && settingsPage && settingsGame == null && !advancedOpen && !usersPage ? Ui.page(this, frame, 4000, false, true)
-                : Ui.page(this, frame, settingsGame != null && !advancedOpen && wide ? 1040 : 900);
+        // Settings is Peanuts' SettingsPage, a sidebar beside one scrolling column: on the fixed page nothing below the window's edge could be reached (issue 62)
+        LinearLayout content = Ui.page(this, frame, settingsGame != null && !advancedOpen && wide ? 1040 : 900);
         poppedText = null;
         if (settingsGame != null) for (Game x : Game.load(this)) if (x.gameDir.equals(settingsGame.gameDir) && !GameList.otherProgram(x.titleId, settingsGame.titleId, x.gameDir)) { settingsGame = x; break; }   // its folders as they are now (Folders, Import pack)
         if (advancedOpen) { accessCard = null; gameBox = null; overlayRow = null; AdvancedPage.build(this, content, advancedTitleId, advancedName, this::closeAdvanced); }
@@ -514,8 +514,8 @@ public final class MainActivity extends Activity {
         // DEF-B B3: (the cherry logo at the left) gear "1" | gear "2" | menu. The user button moved into the menu's App group, the wiki too
         userButton.setVisibility(View.GONE);
         dockRow.addView(userButton, up);
-        dockRow.addView(gear("1", Tx.s(R.string.defb_home_gear_s1), PrefsSplit.Console.S1));
-        settingsButton = gear("2", Tx.s(R.string.defb_home_gear_s2), PrefsSplit.Console.S2);
+        dockRow.addView(gear(Tx.s(R.string.defb_menu_s1), Tx.s(R.string.defb_home_gear_s1), PrefsSplit.Console.S1));
+        settingsButton = gear(Tx.s(R.string.defb_menu_s2), Tx.s(R.string.defb_home_gear_s2), PrefsSplit.Console.S2);
         FrameLayout sb = new FrameLayout(this);   // the button with the update dot in its corner
         sb.setLayoutParams(settingsButton.getLayoutParams());
         settingsButton.setLayoutParams(new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
@@ -530,20 +530,29 @@ public final class MainActivity extends Activity {
         return dockRow;
     }
 
-    /** DEF-B B3: a gear with its console's number in the corner: that console's settings panel */
-    private View gear(String number, String name, PrefsSplit.Console c) {
-        View g = dockButton(R.drawable.ic_settings, name, false, v -> settings(c));
-        FrameLayout f = new FrameLayout(this);
-        f.setLayoutParams(g.getLayoutParams());
-        g.setLayoutParams(new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
-        f.addView(g);
-        TextView n = Ui.text(this, number, 10, R.color.bn_on_banana, 900);
-        n.setGravity(Gravity.CENTER);
-        n.setIncludeFontPadding(false);
-        n.setBackground(Ui.round(Ui.col(this, R.color.bn_banana), dp(999), Ui.col(this, R.color.bn_bg), dp(1)));
-        n.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        f.addView(n, new FrameLayout.LayoutParams(dp(15), dp(15), Gravity.BOTTOM | Gravity.END));
-        return f;
+    /** DEF-B B3: a console's settings: the gear and the console's name beside it (issue 36: a number on the gear did not say which console it was) */
+    private View gear(String console, String name, PrefsSplit.Console c) {
+        TextView g = Ui.text(this, console, 12, R.color.bn_text, 800);
+        android.graphics.drawable.Drawable i = Ui.icon(this, R.drawable.ic_settings, R.color.bn_text);
+        i.setBounds(0, 0, dp(18), dp(18));
+        g.setCompoundDrawablesRelative(i, null, null, null);
+        g.setCompoundDrawablePadding(dp(4));
+        g.setGravity(Gravity.CENTER_VERTICAL);
+        g.setIncludeFontPadding(false);
+        g.setMaxLines(1);
+        g.setPadding(dp(8), 0, dp(10), 0);
+        g.setBackground(Ui.round(Ui.col(this, R.color.bn_tint), dp(999), 0, 0));
+        g.setForeground(ring(999, false));
+        g.setContentDescription(name);
+        g.setTooltipText(name);
+        g.setTag(name);
+        g.setFocusable(true);
+        g.setClickable(true);
+        g.setOnClickListener(v -> settings(c));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(36));
+        lp.leftMargin = lp.rightMargin = dp(3);
+        g.setLayoutParams(lp);
+        return g;
     }
 
     /** BUILD-A item 13: the menu: Controls, Screens, App, Help, Developer and About (the App panel's sections), Users and the players' wiki; no Switch 1 / Switch 2
@@ -708,6 +717,7 @@ public final class MainActivity extends Activity {
     private boolean defaultsOpen;   // "Defaults for all games" open (closed at first; kept while the page is rebuilt)
 
     private void buildSettings(LinearLayout target) {
+        if (target.getParent() instanceof android.widget.ScrollView) { buildSettingsInto(target); return; }   // SettingsPage.lay cuts it into its sections itself
         boolean narrow = getResources().getConfiguration().screenWidthDp < 600;
         // Wide: the page is built as one column as always, then cut at its section labels: the labels become the left list, one section's rows show at the right
         LinearLayout col = new LinearLayout(this);

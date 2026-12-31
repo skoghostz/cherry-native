@@ -16,7 +16,7 @@ WORDS = REPO / 'android/app/src/main/java/dev/nxnative/android/Words.java'   # t
 class Wiring(unittest.TestCase):
     def test_switches_and_status_are_wired(self):
         tsv = (REPO / 'docs/env_switches.tsv').read_text(encoding='utf-8')
-        for k in ('DM_VK_PREPARE', 'DM_VK_PREPARE_CLOCK', 'DM_VK_PREPARE_SLOTS', 'DM_VK_PREPARE_MAX_S', 'DM_VK_PREPARE_SHOW_MS'):
+        for k in ('DM_VK_PREPARE', 'DM_VK_PREPARE_CLOCK', 'DM_VK_PREPARE_SLOTS', 'DM_VK_PREPARE_MAX_S', 'DM_VK_PREPARE_STALL_S', 'DM_VK_PREPARE_SHOW_MS'):
             self.assertIn(k + '\t', tsv)
         pso = (REPO / 'dm/gfx/vk_android/vka_pso.c').read_text(encoding='utf-8')
         self.assertIn('void nxhost_pso_prepare_status(char *buf, size_t n)', pso)

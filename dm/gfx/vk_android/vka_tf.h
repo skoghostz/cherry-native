@@ -19,7 +19,7 @@ int vka_tf_stage_layout(const uint8_t key[8], const uint8_t *ctl, size_t size, v
 // Set 0, beyond the translated stages. The job contains the snapshot and live NVN
 // control blocks (8 words each), then the draw parameters below.
 enum {
-    TF_JOB_BINDING = 384,
+    TF_JOB_BINDING = 640,   // (past the five stage ranges of DMSH_VK_STAGE_BINDINGS)
     TF_FIRST = 16, TF_PER_INSTANCE, TF_BASE_INSTANCE, TF_REQUESTED, TF_PRIMITIVE,
     TF_CAPACITY, TF_PREFIX = TF_CAPACITY + 4, TF_JOB_WORDS = TF_PREFIX + 4
 };

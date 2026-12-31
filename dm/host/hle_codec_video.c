@@ -574,11 +574,19 @@ static Result cv_dec_fin(void *t) {
     pthread_cond_destroy(&d->qcv); pthread_cond_destroy(&d->idle); pthread_mutex_destroy(&d->mu); free(d); *(cv_dec **)t = NULL;
     return 0;
 }
+static void cv_drop_index(uint32_t *q, uint32_t *head, uint32_t *count, uint32_t cap, uint32_t i);
 static Result cv_dec_reg(void *t, uint32_t i, void *pool, uint32_t pidx) {
     cv_dec *d = cv_of(t); if (!d || i >= CV_BUFS) { LOG("[RED] nn::codec::Register…DecoderBuffer index %u", i); return CV_R(2004); }
     pthread_mutex_lock(&d->mu);
     d->buf[i].pool = pool_of(pool); d->buf[i].pidx = pidx; d->buf[i].reg = 1; d->buf[i].filled = 0; d->buf[i].gen = 0; d->buf[i].filled_gen = 0;
     if (d->fcount < 8) { d->fifo[(d->fhead + d->fcount) % 8] = i; d->fcount++; } else LOG("[RED] nn::codec: acquirable queue full at register %u", i);
+    // The service answers a register as it does a release: the buffer is the decoder's to fill, and the handle Acquire gives signals when a picture is in it (generation 1;
+    // 0 reads as signalled). Per game (the profile's codec_register_fill) until more players have been seen with it (after Swap2-Native 80d7f77, MIT)
+    if (DM_GAME_CODEC_REGISTER_FILL) {
+        cv_drop_index(d->pend, &d->phead, &d->pcount, CV_BUFS, i);
+        d->buf[i].gen = 1; d->pend[(d->phead + d->pcount) % CV_BUFS] = i; d->pcount++;
+        drain(d, 0);
+    }
     cv_startup_call(d, "register", (int)i, 0);
     pthread_mutex_unlock(&d->mu);
     return 0;

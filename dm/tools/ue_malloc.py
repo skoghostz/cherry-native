@@ -33,6 +33,16 @@ def adrp_page(w, pc):
     return (pc & ~0xFFF) + imm
 def is_adrp(w, rd=None): return (w & 0x9F000000) == 0x90000000 and (rd is None or w & 31 == rd)
 
+def stores(word, a, d, text_end, limit=32):
+    """Whether xD, made at a, is stored with str xD, [xM] before anything else writes xD or the code leaves the block (up to limit instructions). The compiler schedules the store
+    late: FINAL FANTASY VII REBIRTH's constructor zeroes eight fields between the add and the store (12 instructions; after Swap2-Native 80d7f77, MIT)"""
+    for q in range(a + 4, min(text_end, a + 4 * (limit + 1)), 4):
+        w = word(q)
+        if (w & 0xFFFFFC1F) == 0xF9000000 | d: return True   # str xD, [xM]
+        if (w & 0x7C000000) == 0x14000000 or (w & 0xFE000000) == 0xD6000000 or (w & 0xFF000010) == 0x54000000: return False   # b / bl, br / blr / ret, b.cond
+        if w & 31 == d and not ((w & 0x0A000000) == 0x08000000 and not w >> 22 & 1): return False   # an instruction other than a store writes xD
+    return False
+
 def find(img, text_end, ro_off, data_off):
     """(call sites, vtable, the getter's slot, reason) when the chain holds; (None, None, None, why not) otherwise, with why starting '[RED] ' when the allocator is there but cannot
     be replaced (its pools would take the address space)"""
@@ -97,7 +107,7 @@ def find(img, text_end, ro_off, data_off):
         if (w >> 10) & 0xFFF != lo: continue
         n, d = (w >> 5) & 31, w & 31
         if not any(is_adrp(word(p), n) and adrp_page(word(p), p) == vt & ~0xFFF for p in range(max(0, a - 32), a, 4)): continue
-        if not any((word(q) & 0xFFFFFC1F) == 0xF9000000 | d for q in range(a + 4, min(text_end, a + 48), 4)): continue   # str xD, [xM]
+        if not stores(word, a, d, text_end): continue   # str xD, [xM]
         start = max((t for t in list(bl) + list(b) + list(dtors) if t <= a), default=None)
         if start is None or any(word(q) == RET for q in range(start, a, 4)): return None, None, None, f'[RED] FMallocBinned3 vtable at {vt:#x}: no function start for its store at {a:#x}'
         if start not in dtors: ctors.add(start)

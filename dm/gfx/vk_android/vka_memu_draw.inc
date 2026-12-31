@@ -298,6 +298,7 @@ enum { MEMU_BEGIN, MEMU_ADD, MEMU_SETUP, MEMU_TASK, MEMU_DIST, MEMU_MESH, MEMU_E
 // Phase MEMU_ADD returns 0 when the look-ahead stops before this draw (bars: the game barriers the look-ahead crossed before it; its shaders are not hoistable), -1 when
 // it stops because a render condition not known ahead may skip the draw (cond) and its shaders write memory, else 1
 int vka_memu_batch(int phase, const vka_dstate *d, const p_draw *dw, const uint8_t *p, int idx, int bars, int cond) {
+    if (d && dw) ((vka_dstate *)d)->b.mesh_x = vka_mesh_x_of(dw);   // (d is the look-ahead's own state, vka_exec.c g_memu_st)
     if (phase == MEMU_BEGIN) {
         vka_memu_order_reset(&MB.o); MB.live = 0; MB.ntask = 0; MB.bars = MB.writes = 0; MB.fresh = 0; g_memu_cur = NULL;
         MB.soa = VKA_ENV("DM_VK_MESH_EMU_SOA", 0) != 0; MB.search = VKA_ENV("DM_VK_MESH_EMU_SEARCH", 0) != 0;
@@ -364,8 +365,10 @@ int vka_memu_batch(int phase, const vka_dstate *d, const p_draw *dw, const uint8
         r[VKA_MEMU_R_MAXG] = V.cs_groups < 65535 ? V.cs_groups : 65535;
         if (dw->ind) {   // {count, first}, as the GPU holds it now
             VkBuffer b; VkDeviceSize o;
-            if (!vka_addr(dw->ind, 8, &b, &o, NULL) || (o & 3)) { static _Atomic int k; if (atomic_fetch_add(&k, 1) < 4) VRED("indirect mesh draw record at %#llx not in placed guest RAM: skipped", (unsigned long long)dw->ind); return 1; }
-            VkBufferCopy c = {o, MB.rec.off + ((VkDeviceSize)E->rec * VKA_MEMU_REC_WORDS + VKA_MEMU_R_COUNT) * 4, 8}; vk.vkCmdCopyBuffer(g_cb, b, MB.rec.buf, 1, &c);
+            int d3 = nvn_mesh_3d(dw->instances);   // ({x, y, z}: x workgroups, y and z 1; no first)
+            if (d3) r[VKA_MEMU_R_FIRST] = 0;
+            if (!vka_addr(dw->ind, d3 ? 12 : 8, &b, &o, NULL) || (o & 3)) { static _Atomic int k; if (atomic_fetch_add(&k, 1) < 4) VRED("indirect mesh draw record at %#llx not in placed guest RAM: skipped", (unsigned long long)dw->ind); return 1; }
+            VkBufferCopy c = {o, MB.rec.off + ((VkDeviceSize)E->rec * VKA_MEMU_REC_WORDS + VKA_MEMU_R_COUNT) * 4, d3 ? 4 : 8}; vk.vkCmdCopyBuffer(g_cb, b, MB.rec.buf, 1, &c);
         } else { r[VKA_MEMU_R_COUNT] = dw->count > 0 ? (uint32_t)dw->count : 0; r[VKA_MEMU_R_FIRST] = dw->first > 0 ? (uint32_t)dw->first : 0; }
         MB.writes |= writes;
         E->indexed = L.indexed; E->points = L.points; E->ok = 1; MB.ntask += ts != NULL;

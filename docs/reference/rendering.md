@@ -1764,6 +1764,14 @@ The slot is freed by the waiter when the compile finished in time, else by the c
 - **Check:** (partial) AYN Thor, Turnip v26.3.0-R6, Donkey Kong Bananza from the same save and input script, the cache emptied: the hold took 59.0 s with 4 compiles at once (what `DM_VK_PREPARE_SLOTS=4` gives on Turnip) (1,399 made; memory maps at most 11,156 of 65,530, MemAvailable at least 3.3 GiB; the device kept), then the worst frame was 386 ms and 1 pipeline was queued in play. Built from this change on the shader chain the phone's library had (`working`), not this branch's own. Ocarina of Time on Turnip at its default of 1 at once, the cache warm but its 3,518 keys from runs before a shader library update (418 changed shaders) and a host update: the hold took 204 s for 177 compiles of 0.5-1.4 s each (the driver reports a cache hit for a pipeline with any stage cached; the stage times show the stage it compiled), then the cache was saved and the game went on; two runs stopped in their hold at 90 and 200 s had saved nothing (before the save in the hold; not run again with it). Not yet run: Mario Kart World from a cold cache on Turnip, a warm start, Qualcomm's driver, Skip, other games.
 - **Found on:** [Donkey Kong Bananza](../../dm/games/040074A01BF12000/README.md#found-on-this-game) (a cold first start on Turnip).
 
+### The compiling-shaders screen stood still for good (Android, PanVK)
+
+- **Symptom:** (Mali, PanVK) the screen stops at a count (2,093 of 5,596) and its time left grows to hours ("About 1352 min left"); only Skip starts the game.
+- **Cause:** (not proven) the count did not move for over a minute, so the compiles in flight did not come back from the driver; no log of it yet. The hold had no limit, by design, and waited for them.
+- **Fix:** general (`vka_pso.c` `prep_state`, `prep_end`, `vka_psogate.h` `vkpg_idle_s`): the hold ends when nothing was checked for `DM_VK_PREPARE_STALL_S` (180) seconds, background time not counted. A hold that ends after 60 s or more without progress, by itself or by Skip, hands the stuck compiles' gate slots back, else the game's own background compiles waited behind them. After 30 s the screen no longer guesses a time. A pipeline the game itself needs and the driver never finishes still stops it.
+- **Check:** the host unit test (`t_android_psogate.c`); not run on a phone.
+- **Found on:** Ocarina of Time (issue #67).
+
 ### Guest threads ran ahead while the boot hold kept the frame waiting (Android)
 
 - **Symptom:** a game whose frame loop bounds its wait for the render thread by the frame's time budget skips frames, or crashes on its first frame, after a long boot hold (`prepare: the game goes on … after <s> s`), as it does after a long first-submission prepare on the Mac (13 Sentinels: Aegis Rim: `SIGSEGV` at `main+0x309e28` after a 10 s prepare).
@@ -2041,3 +2049,96 @@ The slot is freed by the waiter when the compile finished in time, else by the c
 - **Check for another game:** set `DM_VK_DEPTH_EQ_RELAX` live to 0 and back to 1 in front of hair or foliage. If parts of objects go missing or black at 0, the game needs 1.
 - **Mario Kart World (0400C3F00006E000):** over 100,000 of its draws in 20 s test EQUAL and were drawn as LEQUAL. Whether that alone changed its picture is open.
 - **Found on:** [The Witcher 3](../../dm/games/040012F028BC2000/README.md): the first room and the castle courtyard (Turnip v27.0.0-R3).
+
+### Framebuffer without attachments made imageless (Switch 1, Android)
+
+- **Symptom:** (Android, Mali) the game closes with SIGSEGV inside `vkCreateFramebuffer` when a pass has no colour or depth target.
+- **Cause:** the framebuffer was made with `VK_FRAMEBUFFER_CREATE_IMAGELESS_BIT` and an attachment list of zero entries; ARM's driver reads the first entry all the same.
+- **Fix:** a pass without attachments gets a plain framebuffer (`vka_draw.c`, all engines).
+- **Found on:** The Witcher 3 Complete Edition (01003D100E9C6000), as a sign is cast. From the crash log; not run again on that phone yet.
+
+### Image drawn or sampled in a format its list lacks (`DM_VK_VIEW_REMAKE`)
+
+- **Symptom:** (Android, Vulkan) wrong or missing colours on the first run that are right on the next, or in every run once the table of learned formats is full.
+- **Cause:** Vulkan fixes an image's view formats as it is made. A format first seen later was only learned for the next run, in a table of 64 pairs that Cyberpunk 2077 filled.
+- **Fix:** the image is made again with the format and its content copied (`vka_relist.h`, after Swap2-Native); the table takes 256 pairs. `DM_VK_VIEW_REMAKE=0`: as before.
+- **Found on:** Cyberpunk 2077 (issue 65). Not run on a phone yet.
+
+### Per-vertex attributes without barycentrics (`shader_vk_per_vertex`)
+
+- **Symptom:** (Android) dark ground and black patches where a material weighs each vertex's attributes itself (LDTRAM with the barycentric weights).
+- **Cause:** a driver without `VK_KHR_fragment_shader_barycentric` got the interpolated attribute and weights of 1/3, and the library was built that way for every device.
+- **Fix:** a profile with `shader_vk_per_vertex 1` keeps the real reads in its library. A driver with the extension runs them; on others a generated geometry shader supplies them (`DM_VK_GS_BARY`, from pull request 59), and shaders past its limits take the old rewrite.
+- **Found on:** [Resident Evil 4](../../dm/games/0400569027BF4000/README.md). Whether it ends the dark scene is open: checked by spirv-val on synthetic modules only.
+
+### Transform feedback captures cut at the first NVN2 layout size
+
+- **Symptom:** missing or exploded models in a Switch 2 game that captures vertices with transform feedback.
+- **Cause:** the recorder copied a fixed control block and dropped the capture table when its section was longer.
+- **Fix:** general: `hle_nvn.c` `pk_capture` keeps the table (a section up to 0x800 bytes), and `nvn_ctl_is_nvn2` tells the two layouts apart.
+- **Open:** not run on a phone here.
+- **Found on:** Xenoblade Chronicles Definitive Edition, Switch 2 edition (issue 20).
+
+### A pipeline that crashes the driver on every start (`DM_VK_DEADLY`)
+
+- **Symptom:** the game closes at the same point of every start, with SIGSEGV or SIGABRT inside the Vulkan driver while a pipeline is built.
+- **Cause:** a driver compiler fault on one shader pair.
+- **Fix:** workaround, general: the crash handler writes the pair's keys beside the pipeline cache, and later runs with the same library and driver skip it (its draws are missing, one red line names it). A new driver or library tries again.
+- **Open:** the first crash still happens; not run on a phone here.
+- **Found on:** issue 63.
+
+### The device is lost in a pass of thousands of draws (Android, PanVK)
+
+- **Symptom:** (Android, a PanVK driver) the driver reports its tiler heap out of memory and the device is lost; with `DM_VK_CRASH_TRACE=1` the first unconfirmed pass has thousands of draws.
+- **Cause:** a tiler keeps the geometry of a whole render pass in its heap until the pass ends, and that driver cannot flush it halfway. Passes were cut every 600 draws only while the submission had parts left.
+- **Fix:** a workaround: `chunk_check` (`vka_exec.c`) ends a pass after 512 draws on PanVK and opens it again over the same targets, also with no part left (`DM_VK_PASS_DRAWS`). Off on every other driver.
+- **Found on:** issue 17 (Mali-G720, 3,419 draws). Not run on a phone.
+
+### The driver's compiler crashes on another shader pair at every start (Android, Arm driver)
+
+- **Symptom:** (Android, Arm's driver) `the crash is inside the driver's pipeline compiler` in each run, with the same vertex shader and another pixel shader.
+- **Cause:** a fault in the driver's compiler. The crash list left out only the pair that had crashed.
+- **Fix:** a workaround: after a crash every pipeline of that vertex or compute shader is made with `VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT`; a pair that crashes that way too is left out, and all pairs of a vertex shader with two such crashes (`s1/dm/gfx/vk_android_mali/vka_pso.c`).
+- **Found on:** NBA 2K26 on a Mali-G715 (issue 63). Whether the unoptimized compile survives there is not known.
+
+### Low End 30 or Performance 60 leaves the scene black (Android, not Adreno)
+
+- **Symptom:** (Android) `DM_VK_MESH=0` and `DM_VK_MESH_EMU=0` in the log and mesh draws skipped; Ocarina of Time goes black where the 3D scene starts.
+- **Cause:** the two presets turn mesh shaders off, their compute replacement too.
+- **Fix:** `Prefs.meshOff`: a preset's choice counts on Adreno only; the player's own switch counts everywhere.
+- **Found on:** issue 67 (Dimensity 9400+, PanVK).
+
+### Wrong textures after a compressed texture is decoded on the GPU (Android, Mali engine)
+
+- **Symptom:** (Android, Mali, Switch 1) glitched textures and geometry in Mario Kart 8 Deluxe, and other games whose BC or ASTC textures the engine decodes with compute.
+- **Cause:** the decoders push their own descriptors, and the replay still believed that its last push was in place: the next dispatch with equal descriptors skipped its push and ran on the decoder's buffers.
+- **Fix:** `vka_dyn_push_lost` (`s1/dm/gfx/vk_android_mali/vka_draw.c`), called after each decoder dispatch. From 3DECKER-NX 87ef10cd5 (GPL-3.0). `s1/dm/tools/tests/test_mali_push_lost.py` fails without it.
+- **Found on:** issue 71. The fault is shown by the test; that it is the cause of that report is not known. Not run on a phone.
+
+### Texture pool slots name the views of an image that is gone (Android, Mali engine)
+
+- **Symptom:** (Android, Mali, Switch 1) a lost device or wrong textures in games that read textures through the pool, after images are evicted or made again.
+- **Cause:** an evicted or replaced image took its views with it, and its slots in the pool tables kept naming them.
+- **Fix:** each image has a chain of its slots (`vka_poolslot.h`). They are written again with the new image, else with a 1x1 zero image, once the GPU is done with the submissions that may read them (`DM_VK_POOL_SLOT_RETIRE`, default 1). The 1x1 images are never evicted. From 3DECKER-NX e7de85b8a, 2c3f4dc0a, 231715ab7, 3a4301736, 7a2c44a7a (GPL-3.0). Not in the other two engines: there it is off on Adreno, and no report needs it.
+- **Found on:** reading the code, and `s1/dm/tools/tests/test_pool_slot_retire.py`. An attempt for issue 17. Not run on a phone.
+
+### Textures or the ground stay black after the first run of a scene (Android, Switch 1)
+
+- **Symptom:** (Android) black textures or ground until the game loads the scene again; a second run is right.
+- **Cause:** draws and dispatches are skipped while their pipeline compiles. Some write something only once: a compressed texture's target that is copied back, a small image, a target nobody draws again.
+- **Fix:** those are waited for (`vka_psosync.h`, both Switch 1 engines). From 3DECKER-NX a7b8088b6, 27eefb953, 5193f013d (GPL-3.0).
+- **Found on:** the reports of that project. Not run on a phone.
+
+### An image moved to other memory shows another image's content (Android, Switch 2 engine)
+
+- **Symptom:** (Android) wrong or black textures some time into play, when half-empty image memory blocks are emptied.
+- **Cause:** the move could run while earlier work was still on the GPU, made the copy through the image policy instead of with the image's own creation parameters, and wrote slots by texture ID and not by the view they hold.
+- **Fix:** the move waits for every earlier submission, copies the creation parameters, and writes the slots that hold the old view with the same serial; a block with an uncertain slot is left alone (`vka_tex.c` `move_create`, `drain_view`). From 3DECKER-NX 81191c0b8 and Asterwake 99f62c30 (GPL-3.0).
+- **Found on:** those projects' Ocarina of Time reports. An attempt for issue 67. Not run on a phone.
+
+### Resident Evil Requiem loses the device in a compute shader (Android)
+
+- **Symptom:** (Android, Adreno) the GPU hangs and the game closes.
+- **Cause:** open: some compute shaders' loops do not end, or take longer than the driver allows.
+- **Fix:** a workaround: the loops of nine listed shaders leave after a number of turns, with a limit of their own for loops with a barrier (`vka_shader.c` `g_guarded`, `DM_VK_LOOP_GUARD`). A shader that met its limit is named in a red `loop limit met` line. From 3DECKER-NX 64c402a19, 259c99b61, 8b0c3d97c (GPL-3.0).
+- **Found on:** that project's reports on Adreno 825 and 840. An attempt for issue 12. Not run on a phone.

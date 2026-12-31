@@ -445,10 +445,12 @@ typedef struct vka_img {
     // through (1 linear, 2 sRGB); rb_holds: how many of its holds are a readback's (they read no field of it unlocked: img_storage_upgrade does not count them)
     uint64_t rb_gen, rb_fence, rb_pgen, rb_pfence, rb_frame; uint8_t rb_rt, rb_redrawn, rb_pok, rb_srgb; uint16_t rb_holds;
     uint32_t smap_n;   // PEANUTS: its entries in the serial map (vka_smap.h vksm_del_im), under g_tmu
+    uint32_t slots;    // 3DECKER-NX: the pool table slots that hold a view of it, a chain (vka_poolslot.h vkps_link), under g_tmu
+    uint32_t kheld; struct vka_img *hnext; uint64_t hfence;   // 3DECKER-NX: let go but kept while submissions read it through its slots (vka_tex.c img_let); kheld: its level children kept so
 } vka_img;
 // The image family and texel buffer switches (DM_VK_IMG_FAMILY, DM_VK_TBUF_STATIC) leave these as they were: the sizes and the offset below are
-// the ones before them on 64-bit Android (arm64-v8a). A change of either struct for another reason updates the numbers
-_Static_assert(sizeof(void *) != 8 || (sizeof(vka_imem) == 40 && sizeof(vka_img) == 800 && __builtin_offsetof(vka_img, gl_ahb) == 270), "vka_imem / vka_img layout");   // Mali: 270 (its mali_bc_dec / mali_astc_out bytes come before gl_ahb)
+// the ones before them on 64-bit Android (arm64-v8a). A change of either struct for another reason updates the numbers (3DECKER-NX: + 24 with kheld, hnext, hfence)
+_Static_assert(sizeof(void *) != 8 || (sizeof(vka_imem) == 40 && sizeof(vka_img) == 824 && __builtin_offsetof(vka_img, gl_ahb) == 270), "vka_imem / vka_img layout");   // Mali: 270 (its mali_bc_dec / mali_astc_out bytes come before gl_ahb)
 // PEANUTS begin: resolution scale (DM_RES_SCALE, restart only): vka_resscale.h the arithmetic, vka_resscale.inc (in vka_tex.c) the images and what the rest is for
 #include "vka_resscale.h"
 #include "vka_imgdecl.h"   // PEANUTS: the formats its shader images declare (vka_shader.c, vka_draw.c)
@@ -824,6 +826,7 @@ void vka_draw_sub_begin(VkCommandBuffer cb, unsigned slot);    // the slot's per
 void vka_rp_end(void);
 int vka_rp_split_ok(const p_set_rt *rt, int has_rt);
 void vka_draw_cb_switch(VkCommandBuffer cb);
+void vka_dyn_push_lost(VkCommandBuffer cb);          // 3DECKER-NX: another compute pass recorded in cb replaced set 0: when cb is the draws' own, the next dispatch pushes its descriptors again
 void vka_dyn_invalidate(void);                       // the draws' dynamic state is set again in full at the next draw (another pipeline was bound)
 int vka_pass_keep(void);                             // DM_VK_PASS_KEEP=0: a SET_RT ends the pass, as before
 void vka_rp_set_rt(const p_set_rt *rt);              // OP_SET_RT while a pass stays open: notes a continuation of the same targets

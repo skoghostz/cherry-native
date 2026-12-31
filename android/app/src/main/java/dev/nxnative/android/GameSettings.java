@@ -490,7 +490,7 @@ final class GameSettings {
         }
         Ui.Setting mesh = new Ui.Setting(a, "△", Tx.s(R.string.mesh_auto), null)
                 .toggle(a, !Prefs.meshOff(a, id), (button, on) -> Prefs.of(a).edit()
-                        .putInt(Prefs.gameKey("mesh_replay_policy", id), on ? 0 : 1).commit());
+                        .putInt(Prefs.gameKey("mesh_replay_policy", id), on ? 0 : 1).putBoolean(Prefs.gameKey(Prefs.MESH_PLAYER, id), true).commit());
         mesh.says(Tx.s(R.string.mesh_auto_detail), Tx.s(R.string.mesh_off_detail));
         options.add(mesh);
 

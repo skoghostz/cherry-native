@@ -6,6 +6,7 @@ import hashlib
 import os
 import importlib.util
 import struct
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -37,6 +38,28 @@ class Collect(unittest.TestCase):
         (self.rom / 'mod.nro').write_bytes(self.body); (self.rom / 'game.nrr').write_bytes(nrr([hashlib.sha256(self.body).digest()]))
 
     def collect(self): return pack_android.collect_nros(self.exe, self.rom, self.work, in_process=True)
+
+    def test_dictionary_compressed_module(self):   # a loose .nro.zs that names a dictionary of Pack/ZsDic.pack.zs (Tears of the Kingdom's Switch 2 Edition)
+        try:
+            from compression import zstd
+        except ImportError:
+            try:
+                from backports import zstd
+            except ImportError:
+                self.skipTest('requires Python zstd')
+        sys.path.insert(0, str(REPO / 'dm/tools/fuzz'))
+        from fuzz_shader_split import sarc
+
+        samples = [self.body + f'synthetic module {i:d} '.encode() * 20 for i in range(32)]
+        dictionary = zstd.train_dict(samples, 1024)
+        folder = self.rom / 'Pack'
+        folder.mkdir()
+        (folder / 'ZsDic.pack.zs').write_bytes(zstd.compress(sarc([(b'mod.zsdic', dictionary.dict_content)])))
+        (self.rom / 'mod.nro').unlink()
+        (self.rom / 'mod.nro.zs').write_bytes(zstd.compress(self.body, zstd_dict=dictionary))
+        got = self.collect()
+        self.assertEqual(list(got), ['nro0'])
+        self.assertEqual(got['nro0'].read_bytes(), self.body)
 
     def test_collected_once_then_reused(self):
         got = self.collect()

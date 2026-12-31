@@ -92,6 +92,7 @@
     X(DM_ER_HAZE,                VKS_AT_USE, restart, shader, "", 0, "ELDEN RING: 0 / 1: the fog composite correction (default: Turnip on an Adreno 740)") \
     X(DM_ER_RGBA8_FMTLIST,       VKS_AT_USE, live, tex, "", 0, "ELDEN RING: 0 / 1: RGBA8_UINT images list UNORM and sRGB views from the start (default: Turnip on an Adreno 830)") \
     X(DM_VK_CB_RELEASE,          0, live, mem, "", 0, "=1: an experiment for the memory maps that grow at each area change: the replay's command buffers (submission...") \
+    X(DM_VK_C2A_NONUNIFORM,      1, restart, shader, "", 0, "=0: compute shaders' indexed texture handles are not marked NonUniform (as built)") \
     X(DM_VK_CHUNK,               VKS_AT_USE, live, sync, "", 0, "=<n>: a long submission goes to the queue in parts: after n draws of the part in progress it is ended and...") \
     X(DM_VK_CHUNK_PASS,          600, live, sync, "", 0, "=<n>: a part is also ended and submitted inside an open pass after n draws, when the pass can be split there...") \
     X(DM_VK_CLASSIC_RP,          VKS_AT_USE, restart, draw, "", 0, "1: the game's passes as VkRenderPasses begun with imageless framebuffers instead of dynamic rendering,...") \
@@ -104,6 +105,7 @@
     X(DM_VK_CS_RETRY,            1, restart, pso, "", 0, "0: a compute pipeline the driver refuses is given up at once; 1 it is tried again without the optimizer, then as the adapted module...") \
     X(DM_VK_CS_SHARED_OVER,      0, live, shader, "", 0, "1: makes compute programs whose shared memory exceeds the device's maxComputeSharedMemorySize anyway (by...") \
     X(DM_VK_CS_WAIT_MS,          150, live, pso, "", 0, "=<ms>: how long a dispatch waits for a compute pipeline that neither the map nor the pipeline cache has...") \
+    X(DM_VK_DEADLY,              1, restart, pso, "", 0, "0: a pipeline whose build crashed this driver in an earlier run is built again; by default it is left out and its...") \
     X(DM_VK_DEAD_DRAWS,          1, live, draw, "", 0, "0: draws that change nothing (no colour, depth, stencil or memory write, no query counting) are drawn all the same...") \
     X(DM_VK_DEPTH_BOUNDS,        1, restart, dev, "", 0, "0: ignores NVN's depth bounds (nvnCommandBufferSetDepthBounds), as before they were applied; by default a...") \
     X(DM_VK_DEVICE_FAULT,        VKS_AT_USE, restart, sync, "", 0, "0: leaves VK_EXT_device_fault off; by default, on a device that has it, a lost device's fault report (the...") \
@@ -117,6 +119,8 @@
     X(DM_VK_DLSS,                3, live, present, "", 0, "DLSS replacement, including experimental FSR 4.1 Lite (5)") \
     X(DM_VK_DLSS_JX,             1, live, present, "", 0, "the sign of the DLSS jitter's x for the stand-in upscalers (default 1; -1 for A/B)") \
     X(DM_VK_DLSS_JY,             1, live, present, "", 0, "the sign of the DLSS jitter's y for the stand-in upscalers (default 1; -1 for A/B)") \
+    X(DM_VK_DLSS_LDR,            1, live, present, "", 0, "0: FSR 3.1 squeezes bright colours also for a game that does not flag its DLSS input as HDR (small lights lose light)...") \
+    X(DM_VK_DLSS_SHOW,           0, live, present, "", 0, "1: the game's DLSS motion data in place of the picture: red = x, green = y, positive part only") \
     X(DM_VK_DLSS_SHARP,          15, live, present, "", 0, "=<0..100>: the DLSS stand-in's RCAS sharpening; the launcher's Temporal sharpness (0..30) for dlss_standin...") \
     X(DM_VK_DLSS_UNJITTER,       1, live, present, "", 0, "FSR 1 stand-in: how much of the frame's jitter EASU's sampling position is moved by (default 1; 0 off, -1 for...") \
     X(DM_VK_DONE_LAST,           0, live, sync, "", 0, "1: the completion thread waits for the last fence handed to the queue instead of the next one, as before (it...") \
@@ -128,6 +132,7 @@
     X(DM_VK_DS_FIRST_HERE,       1, live, tex, "", 0, "=0: a depth / stencil target's first content (its zero clear, a zero-shared image's new memory) goes through...") \
     X(DM_VK_DYN_FILTER,          1, live, draw, "", 0, "0 / 2: 1 skips dynamic state and pipeline binds equal to the last ones; 0 sets them at every draw; 2 sets...") \
     X(DM_VK_EAGER_TEX,           0, live, tex, "", 0, "1: a texture pool slot makes and uploads its texture when the slot is written, and the image cache keeps...") \
+    X(DM_VK_EARLY_STORES,        DM_GAME_EARLY_STORES, restart, shader, "", 0, "1: pixel shaders that store to memory, with no discard and no depth output, are depth tested before they run...") \
     X(DM_VK_EDGE_LATE_SKIP,      1, live, tex, "", 0, "1: under pressure or on Strong with block tracking, skip the first late edge hashes of tracked compressed CPU textures and count subsequent dirty uploads") \
     X(DM_VK_FSR4_720,             1, restart, present, "", 0, "Android FSR 4.1 Lite NPU uses the matching 1280x720 tier when available, 0 disables") \
     X(DM_VK_FSR4_AHB,             1, restart, present, "", 0, "Android FSR 4.1 Lite NPU shares Vulkan and HTP buffers when supported, 0 disables") \
@@ -165,6 +170,7 @@
     X(DM_VK_FSR,                 0, live, present, "", 0, "1: the picture is scaled up to the window with AMD FidelityFX Super Resolution 1 (EASU, then RCAS sharpening;...") \
     X(DM_VK_FSR3_DISOCC,         -1.f / 3, live, present, "", 0, "=<-1..1>: FSR 3.1's smallest accumulation where something was uncovered: higher is steadier on swaying plants, with more ghosting") \
     X(DM_VK_FSR3_DRS,            1, live, present, "", 0, "0: FSR 3.1 makes its images again and drops its history at every change of the scene's size, as before") \
+    X(DM_VK_FSR3_CHECK,          0, live, present, "", 0, "1: FSR 3.1's motion check: how far the picture moved and what motion the game gave, at most 40 lines") \
     X(DM_VK_FSR3_JX,             1, live, present, "", 0, "=<factor>: multiplies the game's jitter x before FSR 3.1 (sign checks); DM_VK_FSR3_JY, DM_VK_FSR3_MX,...") \
     X(DM_VK_FSR3_JY,             1, live, present, "", 0, "see DM_VK_FSR3_JX") \
     X(DM_VK_FSR3_MX,             1, live, present, "", 0, "see DM_VK_FSR3_JX") \
@@ -218,7 +224,7 @@
     X(DM_VK_CS_PAD_WAVE,         V.driver_id == VK_DRIVER_ID_QUALCOMM_PROPRIETARY, restart, shader, "", 0, "0 / 1: subgroup compute workgroups smaller than a wave padded along Z with planes that return before the body (vka_spv_cs_pad_wave; Qualcomm loses rows otherwise; 350, from PR #967)") \
     X(DM_VK_HOSTMEM_ARENA,       V.driver_id == VK_DRIVER_ID_QUALCOMM_PROPRIETARY, restart, memory, "", 0, "0 / 1: the driver's host blocks of 64 KiB to 1 MiB come from one reserved range, one memory map (Qualcomm's map-limit crash; 350, BananaNative)") \
     X(DM_VK_HOSTMEM_ARENA_MB,    8192, restart, memory, "", 0, "MiB reserved for the DM_VK_HOSTMEM_ARENA range (at least 256; reserved, not committed)") \
-    X(DM_VK_LOOP_GUARD,          0, restart, shader, "", 0, "0 / 1 / <n>: compute shaders' loops leave after n back edges of an invocation (1: 65536) and the shaders that reach it are logged (a diagnostic for GPU hangs)") \
+    X(DM_VK_LOOP_GUARD,          1, restart, shader, "", 0, "limits on compute shaders' loops: 1 the shaders listed for the game (Resident Evil Requiem), 0 none, 2 every compute shader (a diagnostic for GPU hangs)") \
     X(DM_VK_DS_CLEAR_PASS,       V.driver_id == VK_DRIVER_ID_QUALCOMM_PROPRIETARY, live, shader, "", 0, "0 / 1: a whole depth / stencil clear outside a pass goes through a render pass whose load op clears it (Qualcomm kept a stale LRZ and culled every draw; 350, BananaNative #966)") \
     X(DM_VK_GS_LINK,             1, live, shader, "", 0, "0: a geometry shader is not given outputs for the pixel shader's inputs it does not write (vka_spv_gs_link):...") \
     X(DM_VK_GS_SPV,              VKS_AT_USE, env, host, "", 0, "(read outside vk_android) =<file>: a geometry shader SPIR-V module t_android_spvpatch runs the memory write claim rewrite on and checks") \
@@ -292,6 +298,7 @@
     X(DM_VK_INSTANCE,            0, live, draw, "", 0, "1: runs of direct indexed draws that repeat one mesh and move only one vertex and one pixel uniform block by...") \
     X(DM_VK_INSTANCE_FAST,       1, live, draw, "", 0, "0: a draw joins an instanced run only through the full path (the descriptor walk), never by the fast...") \
     X(DM_VK_KGSL_FILTER,         1, restart, dev, "", 0, "0: leaves the Vulkan driver's own kernel calls as they are; with 1 the libraries the driver brings call ioctl...") \
+    X(DM_VK_KGSL_PRIO,           0, restart, dev, "", 0, "=<0-15>: the kernel priority of the Vulkan driver's context where the driver names none; 1 the highest, 0 the kernel's own choice (8)") \
     X(DM_VK_KIRBY_PROBE_SHOT,    0, live, draw, "", 1, "Kirby over-lit menu hunt: a probe screenshot request") \
     X(DM_VK_KIRBY_TILE_LIGHTS,   0, live, draw, "", 1, "Kirby over-lit menu hunt: tile-light experiment mode") \
     X(DM_VK_LAYER,               1, restart, shader, "", 0, "0: no run-time shader layer: a shader the prepared library lacks is only noted ([shaders-missing],...") \
@@ -367,6 +374,7 @@
     X(DM_VK_PARTLOG,             0, live, sync, "", 0, "1: one line for each part a submission goes to the queue in (its draws, when it ended) and for each part the...") \
     X(DM_VK_PART_SERIAL,         0, live, sync, "", 0, "1: the queue is idle before each submission and each continuation of one is recorded, so the GPU never runs...") \
     X(DM_VK_PASS_CLEARS,         1, live, sync, "", 0, "0: clears of the bound targets are made outside the render pass instead of inside the pass over them (each...") \
+    X(DM_VK_PASS_DRAWS, VKS_AT_USE, live, perf, "", 0, "=<n>: PanVK (elsewhere off): a render pass ends after n draws and opens again; 0 = off") \
     X(DM_VK_PASS_KEEP,           1, live, draw, "", 0, "0: a render target change ends the open pass at once instead of only when the next draw's targets differ") \
     X(DM_VK_PCACHE,              VKS_AT_USE, restart, pso, "", 0, "=<file>: the Vulkan pipeline cache file; 0 no file; default $DM_TEMP/vk_pipelines-fp0.bin...") \
     X(DM_VK_PCACHE_KEEP,         50, restart, pso, "", 0, "=<percent>: a pipeline cache file of another shader library is read while the shaders it holds that the new...") \
@@ -384,11 +392,17 @@
     X(DM_VK_PLACE_JOIN_MB,       256, restart, mem, "", 0, "=<MB>: the largest run of parts of a memory pool placed by parts that a range given to the GPU lies across,...") \
     X(DM_VK_PLACE_LAZY,          1, restart, mem, "", 0, "0: every memory pool is placed when it is made, instead of when the GPU is first given an address in it...") \
     X(DM_VK_GMEM_PLACE_ALL,     1, restart, mem, "", 0, "0: pools stay placed lazily when shaders read raw global memory (1: every pool is placed once one does, so pointers the game keeps reach them)") \
-    X(DM_VK_SPARSE_GW,          1, restart, tex, "", 0, "0: the GPU's landed writes into memory behind sparse pools do not mark their textures for re-upload") \
+    X(DM_VK_SPARSE_GW,          1, restart, tex, "", 0, "0: the GPU's landed writes into memory behind sparse pools do not mark their textures for re-upload; 1: all but shader stores of unknown extent do; 2: those too") \
+    X(DM_VK_GS_BARY,            1, restart, shader, "", 0, "1: emulate PerVertexKHR and BaryCoordKHR via a synthetic geometry shader on devices without fragment shader barycentrics") \
+    X(DM_VK_GS_BARY_HEAVY_MS,   10000, live, pso, "", 0, "=<ms>: pixel shaders whose compile took at least this long on this driver skip Phase 3 GS barycentric expansion (0: off)") \
+    X(DM_VK_TEXID_ARM,            0, restart, shader, "", 0, "=1: allows the diagnostic DM_VK_TEXID_HIST; off, that line does nothing") \
+    X(DM_VK_GS_BARY_MAX_KB,     640, live, shader, "", 0, "=<KiB>: skip Phase 3 GS barycentric expansion for pixel shaders whose SPIR-V exceeds this size (0: no limit)") \
     X(DM_VK_BARY_FLATTEN,       1, restart, shader, "", 0, "0: pixel shaders that read per-vertex inputs run as built on a device without fragment shader barycentrics") \
     X(DM_VK_DEPTH_EQ_RELAX,      0, live, draw, "", 0, "0: depth EQUAL tests as the game asks (1, the default of the RE Engine's profiles: drawn as LEQUAL / GEQUAL in the direction of the last depth write into that depth image, reversed Z when none seen; 2: always LEQUAL; 3: always GEQUAL)") \
-    X(DM_VK_VWIN_TYPE,           0, restart, mem, "", 0, "1: NVN physical pools in the memory type sparse buffers take (virtual pool windows bind them: buffers across two physical pools reach the GPU, its writes kept); 0: guest memory type") \
+    X(DM_VK_VWIN_TYPE,           0, restart, mem, "", 0, "1: NVN physical pools in the memory type sparse buffers take (virtual pool windows bind them: buffers across two physical pools reach the GPU, its writes kept); 0: guest memory type (default 1 in the RE Engine's profiles)") \
     X(DM_VK_VW_PHASE,            1, restart, mem, "", 0, "0: a buffer window over a virtual pool whose pieces are off the 64 KiB granule stays cut at its first run (1: its sparse buffer starts...") \
+    X(DM_VK_INDEX_OPEN,          1, live, mem, "", 0, "0: an indirect draw's index buffer ends with the first piece of its virtual pool, as before...") \
+    X(DM_VK_SSBO_OPEN,           0, live, mem, "", 0, "1 (default of the RE Engine's profiles): a storage buffer over several pieces of a virtual pool is bound whole, also one without a size...") \
     X(DM_VK_VSPLIT,              1, live, pool, "", 1, "0: a range over several pieces of a virtual pool is bound as if it followed on from its first piece, as before (a diagnostic)") \
     X(DM_VK_PLACE_PART_MB,       VKS_AT_USE, restart, mem, "", 0, "=<MB>: memory pools of at least this size are placed by parts of DM_VK_PLACE_GRANULE_MB instead of whole...") \
     X(DM_VK_PLACE_SHADER_POOLS,  VKS_AT_USE, restart, host, "", 0, "(read outside vk_android) 1: NVN SHADER_CODE memory pools are placed for their address and buffer objects over them again, as before;...") \
@@ -418,6 +432,7 @@
     X(DM_VK_PREPARE_CLOCK,       1, live, pso, "", 0, "0: lets the guest clock run while the boot hold (DM_VK_PREPARE) keeps the game waiting, as before (default:...") \
     X(DM_VK_PREPARE_MAX_S,       0, restart, pso, "", 0, "=<s>: the longest the boot hold (DM_VK_PREPARE) keeps the game waiting; then the prewarm threads go on beside...") \
     X(DM_VK_PREPARE_SHOW_MS,     1000, live, pso, "", 0, "=<ms>: how long the boot hold must run before the host reports it to the launcher...") \
+    X(DM_VK_PREPARE_STALL_S,     180, live, pso, "", 0, "=<s>: the boot hold (DM_VK_PREPARE) ends when nothing was checked for that long, as when a compile never returns; 0: it...") \
     X(DM_VK_PREPARE_SLOTS,       VKS_AT_USE, live, pso, "", 0, "=<n>: background compiles at once during the boot hold (DM_VK_PREPARE), when more than DM_VK_PSO_SLOTS's own;...") \
     X(DM_VK_PRESENT_GATE_WAIT,   VKS_AT_USE, live, present, "", 0, "=<ms> (30 on Turnip, 150 there with DM_VK_RC_GPU=1, else 0): the longest a present waits until no gate is pending, so its copy is not held back in the driver's...") \
     X(DM_VK_PRESENT_NEAREST,     0, live, present, "", 0, "1: the picture is scaled to the window with nearest neighbor instead of smooth filtering; the launcher's...") \

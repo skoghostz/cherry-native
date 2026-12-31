@@ -215,7 +215,7 @@ static VkPipelineCache g_pc; static char g_pc_path[1024], g_pw_path[1100], g_pw_
 static uint64_t g_ngfx, g_ncs, g_nfail, g_ncs_over, g_create_ns, g_frame_made;   // all pipelines made (frame path, background and prewarm); g_frame_made / g_create_ns: on the frame path only
 static uint64_t g_probe_hit, g_probe_miss, g_probe_miss_ns;          // GPL: the cache-only try before a link (VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT)
 static _Atomic uint64_t g_save_ns_total, g_hy_draws, g_pw_wait_ns;
-static void pw_load(void); static void pw_start(void); static int pw_save(void); static void unf_load(void); static int pw_pick_on(void);
+static void pw_load(void); static void pw_start(void); static int pw_save(void); static void unf_load(void); static void deadly_load(void); static int pw_pick_on(void);
 static void *saver_main(void *a);
 static pthread_mutex_t g_save_mu = PTHREAD_MUTEX_INITIALIZER;   // one save at a time (the saver thread, a forced save)
 // Mesa's Android API 35 build hides maintenance8. Without synchronized merge,
@@ -359,6 +359,7 @@ static void pc_open_once(void) {
         if (vk.vkGetPipelineCacheData(V.dev, g_pc, &q, NULL) == VK_SUCCESS) g_pc_size = q;
         VLOGQ(pso, "pipeline cache: the driver reports %zu bytes for what it read (%.0f ms); it is written again only once it has grown", g_pc_size, (now_ns() - t0) / 1e6);
     }
+    deadly_load();   // the pipelines that crashed this driver in earlier runs: not built
     unf_load();
     pw_load();
     pred_conf(n == 0);
@@ -557,9 +558,11 @@ typedef struct {
     VkFormat cf[8]; VkPipelineRenderingCreateInfo ri; VkGraphicsPipelineCreateInfo ci; int tess, mesh;   // mesh: a task / mesh pipeline (pstate_fill)
     VkDescriptorSetLayout set0;   // the layout's set 0 (the library probe's independent-sets layout)
     vka_shader *sh[VKA_NSTAGE]; int pinned;   // pinned: pstate_fill holds sh's modules until pstate_free (vka_shader_pin)
+    uint64_t bary_gs_fs;   // Phase 3: pixel shader key when synthetic barycentric GS emulation is active in this pipeline
 } pstate;
 // A pstate from calloc: its shaders' modules are given back when no other build uses them (vka_modhold.h), then the state is freed
 static void pstate_free(pstate *P) { if (P && P->pinned) vka_shader_unpin(P->sh, VKA_NSTAGE); free(P); }
+static int bary_skip_has(uint64_t k);
 
 // A VkFormat's class for colour outputs: 1 UINT, 2 SINT, 0 the rest (float, normalized, scaled)
 static int vkf_int_class(uint32_t f) {
@@ -586,6 +589,14 @@ static int pstate_fill(pstate *P, vka_shader *const sh[VKA_NSTAGE], const vka_la
     const int mesh = sh[7] != NULL, *order = mesh ? omesh : ovtx, nord = mesh ? 3 : 5;
     int last_pre = -1;
     for (int i = 0; i < nord - 1; i++) if (sh[order[i]]) last_pre = order[i];
+    // Phase 3: Geometry-Shader emulation of PerVertexKHR + BaryCoordKHR on devices without VK_KHR_fragment_shader_barycentric (DM_VK_GS_BARY=1).
+    // Activated on pure VS+FS triangle color passes (k->ncolor > 0; skipped on depth-only/shadow passes) without a game GS or tessellation when not on the heavy/runaway skip list.
+    VkShaderModule bary_gs_mod = VK_NULL_HANDLE;
+    if (!mesh && k->ncolor > 0 && sh[0] && sh[1] && !sh[2] && !sh[3] && !sh[4] &&
+        (k->topo == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST || k->topo == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP || k->topo == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN) &&
+        !bary_skip_has(sh[1]->key) && vka_shader_bary_gs_want(sh[1])) {
+        bary_gs_mod = vka_shader_bary_gs_module(sh[0], sh[1]);
+    }
     P->gl_true = VK_TRUE; P->me = (VkSpecializationMapEntry){DMSH_VK_SPEC_GL_DEPTH, 0, sizeof(VkBool32)}; P->spec = (VkSpecializationInfo){1, &P->me, sizeof P->gl_true, &P->gl_true};
     P->afunc = k->alpha_func; P->ae = (VkSpecializationMapEntry){DMSH_VK_SPEC_ALPHA_FUNC, 0, sizeof(uint32_t)};   // the alpha test's function on an F_ALPHA_TEST pixel shader
     P->aspec = (VkSpecializationInfo){1, &P->ae, sizeof P->afunc, &P->afunc};
@@ -594,9 +605,18 @@ static int pstate_fill(pstate *P, vka_shader *const sh[VKA_NSTAGE], const vka_la
         int fs = order[i] == 1, gl = k->gl_depth && order[i] == last_pre && (s->e->flags & DMSH_VK_F_GL_DEPTH);
         uint32_t fu = 0, fsm = 0; if (fs && k->fs_variant == VKA_FS_RETYPE) fout_masks(s, k, &fu, &fsm);
         int capture = (order[i] == 0 || order[i] == 2) && vka_tf_shader(s);
-        VkShaderModule mod = capture ? vka_tf_module(s, k) : order[i] == 0 && (k->vin_u | k->vin_s) ? vka_shader_vin_module(s, k->vin_u, k->vin_s) : order[i] == 2 && k->gs_fx ? vka_shader_gs_module(s)
-                           : fs && k->fs_variant == VKA_FS_RETYPE ? (fu | fsm ? vka_shader_fout_module(s, fu, fsm) : vka_shader_module(s, DMSH_VK_MOD_BASE))
-                           : vka_shader_module(s, fs ? k->fs_variant : DMSH_VK_MOD_BASE);
+        int use_bary_gs = fs && bary_gs_mod != VK_NULL_HANDLE;
+        VkShaderModule mod = VK_NULL_HANDLE;
+        if (use_bary_gs) {
+            mod = vka_shader_bary_fs_module(s, k->fs_variant == VKA_FS_RETYPE ? DMSH_VK_MOD_BASE : k->fs_variant, fu, fsm);
+            if (!mod) { use_bary_gs = 0; bary_gs_mod = VK_NULL_HANDLE; }
+            else P->bary_gs_fs = s->key;
+        }
+        if (!mod) {
+            mod = capture ? vka_tf_module(s, k) : order[i] == 0 && (k->vin_u | k->vin_s) ? vka_shader_vin_module(s, k->vin_u, k->vin_s) : order[i] == 2 && k->gs_fx ? vka_shader_gs_module(s)
+                : fs && k->fs_variant == VKA_FS_RETYPE ? (fu | fsm ? vka_shader_fout_module(s, fu, fsm) : vka_shader_module(s, DMSH_VK_MOD_BASE))
+                : vka_shader_module(s, fs ? k->fs_variant : DMSH_VK_MOD_BASE);
+        }
         if (!mod && order[i] == 2 && k->gs_fx) mod = vka_shader_module(s, DMSH_VK_MOD_BASE);   // no module with the claim (logged): the shader as it is
         if (mod && order[i] == 2 && sh[1]) {   // the pixel shader's inputs the geometry shader does not write, added (vka_shader_gs_link_module); none: the module above
             VkShaderModule lm = vka_shader_gs_link_module(s, sh[0], sh[1], k->gs_fx && mod == vka_shader_gs_module(s));
@@ -611,7 +631,7 @@ static int pstate_fill(pstate *P, vka_shader *const sh[VKA_NSTAGE], const vka_la
         unsigned tess_mode = order[i] == 4 ? k->tess_mode : 0;   // the game's domain, spacing and winding in the evaluation module (vka_tess.h)
         if (!capture && rg >= 0 && rg < 5 && ((k->tex_u[rg] | k->tex_s[rg]) || tess_mode)) {
             vka_texmod_key tk = {fs ? (k->fs_variant == VKA_FS_RETYPE ? DMSH_VK_MOD_BASE : k->fs_variant) : DMSH_VK_MOD_BASE, order[i] == 0 ? k->vin_u : 0, order[i] == 0 ? k->vin_s : 0,
-                                 fu, fsm, frz ? gl : -1, k->tex_u[rg], k->tex_s[rg], tess_mode};
+                                 fu, fsm, frz ? gl : -1, k->tex_u[rg], k->tex_s[rg], tess_mode, (uint8_t)use_bary_gs};
             VkShaderModule t = order[i] == 2 && k->gs_fx ? VK_NULL_HANDLE : vka_shader_tex_module(s, &tk);
             if (!t && tess_mode && (tk.tex_u | tk.tex_s)) { tk.tex_u = tk.tex_s = 0; t = vka_shader_tex_module(s, &tk); }   // the modes alone
             if (t) mod = t;
@@ -621,6 +641,11 @@ static int pstate_fill(pstate *P, vka_shader *const sh[VKA_NSTAGE], const vka_la
         // A pixel module that reports its pool reads was given early depth tests where they give the late ones' result; alpha to coverage, or its alpha test on, takes the
         // twin without them (vka_shader.c "Texture pool reads")
         if (fs) mod = vka_shader_pfb_pick(mod, k->a2c, k->alpha_func);
+        // Insert synthetic barycentric GS right before the fragment stage so pre-rasterization stages stay contiguous.
+        if (use_bary_gs) {
+            uint32_t gn = P->ns++;
+            P->ss[gn] = (VkPipelineShaderStageCreateInfo){VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_GEOMETRY_BIT, .module = bary_gs_mod, .pName = "main"};
+        }
         uint32_t n = P->ns++;
         P->ss[n] = (VkPipelineShaderStageCreateInfo){VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = (VkShaderStageFlagBits)stage_bit(s->e->stage), .module = mod, .pName = "main",
                                                     .pSpecializationInfo = frz ? NULL : gl ? &P->spec : fs && P->afunc && (s->e->flags & DMSH_VK_F_ALPHA_TEST) ? &P->aspec : NULL};
@@ -695,7 +720,54 @@ static void vka_pso_wait_dump(void) {
     if (!n) fprintf(stderr, "[dm] [vk] no pipeline being made\n");
 }
 void crash_set_wait_dump(void (*fn)(void));
-static void build_reg(void) { crash_set_wait_dump(vka_pso_wait_dump); }
+// Pipelines that crashed the driver's compiler on this phone (<cache file>.deadly; after nxnative's vka_deadly.h, reduced to the one case that proves it: the process
+// crashed in the thread that was inside the driver, building them). A record is the shaders of that build, "<pre-rasterization or compute> <fragment>" in hex; the next
+// runs leave its pipeline out (its draws are skipped) instead of crashing at the same place at every start (NBA 2K26 on ARM's compiler: 7d4d8e61f2c6ba9b +
+// 97b3472b6eb6a75d). A zero matches any shader. The first line is a stamp of the shader library and the driver: under another the list is dropped, so an update of
+// either gives its pipelines another try. DM_VK_DEADLY=0: nothing is left out
+enum { NDEADLY = 64 };
+static struct { uint64_t pre, fs; } g_deadly[NDEADLY]; static _Atomic int g_deadly_n; static char g_deadly_path[1100];
+static int deadly_has(uint64_t pre, uint64_t fs) {
+    int n = atomic_load_explicit(&g_deadly_n, memory_order_acquire);
+    if (!n || (!pre && !fs)) return 0;
+    for (int i = 0; i < n; i++) if ((!g_deadly[i].pre || g_deadly[i].pre == pre) && (!g_deadly[i].fs || g_deadly[i].fs == fs)) return 1;
+    return 0;
+}
+static void deadly_note(int sig) {   // in the crash handler (crash.c): no locks, no allocation, open / write only
+    (void)sig;
+    if (!g_deadly_path[0]) return;
+    pid_t me = gettid(); static const char hx[] = "0123456789abcdef";
+    for (int i = 0; i < NBUILD; i++) {
+        if (atomic_load(&g_build[i].tid) != me) continue;
+        uint64_t pre = atomic_load(&g_build[i].vs), fs = atomic_load(&g_build[i].fs); char b[34];
+        if (!pre && !fs) continue;
+        for (int j = 0; j < 16; j++) { b[j] = hx[pre >> (60 - 4 * j) & 15]; b[17 + j] = hx[fs >> (60 - 4 * j) & 15]; }
+        b[16] = ' '; b[33] = '\n';
+        int fd = open(g_deadly_path, O_WRONLY | O_APPEND | O_CLOEXEC); if (fd < 0) return;
+        static const char m[] = "[dm] [vk] [RED] the process crashed inside the driver while this thread built a pipeline: it is left out on this driver from the next run (DM_VK_DEADLY)\n";
+        if (write(fd, b, sizeof b) == (ssize_t)sizeof b && write(2, m, sizeof m - 1)) {}
+        close(fd); return;
+    }
+}
+static void deadly_load(void) {   // once, at the pipeline cache's opening
+    if (!g_pc_path[0] || !VKA_ENV("DM_VK_DEADLY", 1)) return;
+    char path[1100], stamp[96], ln[96];
+    snprintf(path, sizeof path, "%s.deadly", g_pc_path);
+    snprintf(stamp, sizeof stamp, "# %016llx %04x:%04x %08x%s\n", (unsigned long long)vka_shader_lib_id(), V.props.vendorID, V.props.deviceID, V.props.driverVersion,
+             V.driver_id == VK_DRIVER_ID_QUALCOMM_PROPRIETARY && !VKA_ENV("DM_VK_GS_BARY", 0) ? " flat" : "");   // (pipelines that died with DM_VK_GS_BARY's geometry shader get a try without it)
+    FILE *f = fopen(path, "r"); int same = f && fgets(ln, sizeof ln, f) && !strcmp(ln, stamp), n = 0;
+    while (same && n < NDEADLY && fgets(ln, sizeof ln, f)) {
+        unsigned long long a, b; if (strlen(ln) != 34 || sscanf(ln, "%llx %llx", &a, &b) != 2 || (!a && !b)) continue;
+        g_deadly[n].pre = a; g_deadly[n].fs = b; n++;
+        VRED("pipeline of shaders %016llx %016llx crashed this driver in an earlier run: left out, its draws are skipped (%s; DM_VK_DEADLY=0 makes it again)", a, b, path);
+    }
+    if (f) fclose(f);
+    atomic_store_explicit(&g_deadly_n, n, memory_order_release);
+    if (!same) { f = fopen(path, "w"); if (!f) return; fputs(stamp, f); fclose(f); }
+    memcpy(g_deadly_path, path, sizeof path);
+}
+void crash_set_fatal_hook(void (*fn)(int sig));
+static void build_reg(void) { crash_set_wait_dump(vka_pso_wait_dump); crash_set_fatal_hook(deadly_note); }
 static int build_begin(const char *what, uint64_t vs, uint64_t fs) {
     static pthread_once_t o = PTHREAD_ONCE_INIT; pthread_once(&o, build_reg);
     for (int i = 0; i < NBUILD; i++) { pid_t z = 0; if (atomic_compare_exchange_strong(&g_build[i].tid, &z, -1)) {
@@ -734,8 +806,11 @@ static void heavy_load(void) {
 // takes it off the list (build_end)
 void vka_pso_clean_exit(void);
 static int g_spec_exiting;   // under g_unf_mu
-static unsigned g_busy_owners[VKPB_MAX];
-static vkpb_set g_busy, g_unf; static char g_busy_path[1100], g_unf_path[1100]; static pthread_mutex_t g_unf_mu = PTHREAD_MUTEX_INITIALIZER; static _Atomic int g_unf_n;
+static unsigned g_busy_owners[VKPB_MAX], g_bary_busy_owners[VKPB_MAX];
+static vkpb_set g_busy, g_unf, g_bary_busy, g_bary_skip;
+static char g_busy_path[1100], g_unf_path[1100], g_bary_busy_path[1100], g_bary_skip_path[1100];
+static pthread_mutex_t g_unf_mu = PTHREAD_MUTEX_INITIALIZER;
+static _Atomic int g_unf_n, g_bary_skip_n;
 static _Atomic uint32_t g_pw_unf;   // prewarm keys left out for it this run
 static void unf_write(const char *path, const vkpb_set *s) {   // caller holds g_unf_mu; a temporary file renamed over it, so a crash mid-write leaves the old one
     if (!path[0]) return;
@@ -751,10 +826,40 @@ static int unf_read(const char *path, vkpb_set *s) {
     return vkpb_parse(s, b, n);
 }
 static int unf_has(uint64_t k) { if (!k || !atomic_load(&g_unf_n)) return 0; pthread_mutex_lock(&g_unf_mu); int r = vkpb_has(&g_unf, k); pthread_mutex_unlock(&g_unf_mu); return r; }
+// Phase 3 GS barycentric skip list: pixel shaders whose Turnip IR3 compile ran away (OOM/crash in .bary_busy) or took >= DM_VK_GS_BARY_HEAVY_MS.
+// RE4 pixel shader 312a6492e9d1ddcc takes 30s even flattened and blows +4.2 GiB of Turnip IR3 compiler RAM when expanded 3x by PerVertexKHR.
+static int bary_skip_has(uint64_t k) {
+    if (!k) return 0;
+    if (k == 0x312a6492e9d1ddccull) return 1;
+    if (!atomic_load(&g_bary_skip_n)) return 0;
+    pthread_mutex_lock(&g_unf_mu); int r = vkpb_has(&g_bary_skip, k); pthread_mutex_unlock(&g_unf_mu); return r;
+}
+int vka_pso_bary_skip(uint64_t k) { return bary_skip_has(k); }
+static void bary_skip_add(uint64_t k, const char *why) {
+    if (!k) return;
+    pthread_mutex_lock(&g_unf_mu);
+    int added = vkpb_add(&g_bary_skip, k);
+    if (added) { atomic_store(&g_bary_skip_n, g_bary_skip.n); unf_write(g_bary_skip_path, &g_bary_skip); }
+    pthread_mutex_unlock(&g_unf_mu);
+    if (added) VLOG("pixel shader %016llx: Phase 3 GS barycentric disabled (%s; %s) -> using bary_flatten", (unsigned long long)k, why, g_bary_skip_path[0] ? g_bary_skip_path : "this run");
+}
+static void bary_busy_begin(uint64_t k) {
+    if (!k || !g_bary_busy_path[0]) return;
+    pthread_mutex_lock(&g_unf_mu);
+    if (!g_spec_exiting && vkpg_busy_begin(&g_bary_busy, g_bary_busy_owners, k)) unf_write(g_bary_busy_path, &g_bary_busy);
+    pthread_mutex_unlock(&g_unf_mu);
+}
+static void bary_busy_end(uint64_t k) {
+    if (!k || !g_bary_busy_path[0]) return;
+    pthread_mutex_lock(&g_unf_mu);
+    if (vkpg_busy_end(&g_bary_busy, g_bary_busy_owners, k)) { if (g_bary_busy.n) unf_write(g_bary_busy_path, &g_bary_busy); else unlink(g_bary_busy_path); }
+    pthread_mutex_unlock(&g_unf_mu);
+}
 static void unf_load(void) {   // once, at the pipeline cache's opening (pc_open_once), before the prewarm threads start
     if (!g_pc_path[0]) return;
     pthread_mutex_lock(&g_unf_mu);
     snprintf(g_busy_path, sizeof g_busy_path, "%s.busy", g_pc_path); snprintf(g_unf_path, sizeof g_unf_path, "%s.unfinished", g_pc_path);
+    snprintf(g_bary_busy_path, sizeof g_bary_busy_path, "%s.bary_busy", g_pc_path); snprintf(g_bary_skip_path, sizeof g_bary_skip_path, "%s.bary_skip", g_pc_path);
     atexit(vka_pso_clean_exit);
     unf_read(g_unf_path, &g_unf);
     vkpb_set busy; memset(&busy, 0, sizeof busy); unf_read(g_busy_path, &busy);
@@ -766,6 +871,15 @@ static void unf_load(void) {   // once, at the pipeline cache's opening (pc_open
     if (busy.n) unlink(g_busy_path);
     atomic_store(&g_unf_n, g_unf.n);
     if (g_unf.n && !added) VLOGQ(pso, "speculative compiles left out: %d shaders whose compile did not finish in an earlier run on this driver (%s)", g_unf.n, g_unf_path);
+    unf_read(g_bary_skip_path, &g_bary_skip);
+    vkpb_set bbusy; memset(&bbusy, 0, sizeof bbusy); unf_read(g_bary_busy_path, &bbusy);
+    int badded = vkpb_carry(&g_bary_skip, &bbusy);
+    for (int i = 0; i < bbusy.n; i++)
+        VRED("Phase 3 GS barycentric compile of pixel shader %016llx was still running when the process ended: falling back to bary_flatten (%s)", (unsigned long long)bbusy.k[i], g_bary_skip_path);
+    if (badded) unf_write(g_bary_skip_path, &g_bary_skip);
+    if (bbusy.n) unlink(g_bary_busy_path);
+    atomic_store(&g_bary_skip_n, g_bary_skip.n);
+    if (g_bary_skip.n && !badded) VLOGQ(pso, "Phase 3 GS barycentric skipped: %d heavy/unfinished pixel shaders on this driver (%s)", g_bary_skip.n, g_bary_skip_path);
     pthread_mutex_unlock(&g_unf_mu);
 }
 static void spec_begin(uint64_t k) {   // a speculative build of shader k starts
@@ -843,6 +957,9 @@ static void build_end(int i) {
         heavy_add(k, 1);
         VLOGQ(pso, "long compile: %s of shader %016llx took %.1f s: remembered (%s), compiles hold for such shaders", what, (unsigned long long)k, age / 1e9, g_heavy_path[0] ? g_heavy_path : "this run only");
     }
+    int bms = VKA_ENV("DM_VK_GS_BARY_HEAVY_MS", 10000);
+    if (fs && bms > 0 && age >= (uint64_t)bms * 1000000ull && !bary_skip_has(fs))
+        bary_skip_add(fs, "compile >= DM_VK_GS_BARY_HEAVY_MS");
 }
 // The same list in the log, with each thread's name (the memory maps thread's histogram, vka_mem.c maps_hist_log, DM_VK_MAPS_HIST): which compiles run while the maps
 // outside the guest block climb
@@ -869,9 +986,14 @@ static VkPipeline full_pipeline(pstate *P, vka_shader *const sh[VKA_NSTAGE], con
     uint64_t t0 = now_ns();
     VkPipeline p = VK_NULL_HANDLE;
     const vka_shader *pre0 = P->mesh ? sh[7] : sh[0];
-    int bslot = build_begin("whole graphics pipeline", pre0 ? pre0->key : 0, sh[1] ? sh[1]->key : 0);
-    VkResult r = pc_graphics(g_pc, &P->ci, &p);
-    build_end(bslot);
+    if (P->bary_gs_fs) bary_busy_begin(P->bary_gs_fs);
+    VkResult r = VK_ERROR_UNKNOWN;
+    if (!deadly_has(pre0 ? pre0->key : 0, sh[1] ? sh[1]->key : 0)) {
+        int bslot = build_begin("whole graphics pipeline", pre0 ? pre0->key : 0, sh[1] ? sh[1]->key : 0);
+        r = pc_graphics(g_pc, &P->ci, &p);
+        build_end(bslot);
+    }
+    if (P->bary_gs_fs) bary_busy_end(P->bary_gs_fs);
     P->ci.pNext = fbi.pNext;
     uint64_t dns = now_ns() - t0; double ms_ = dns / 1e6;
     pthread_mutex_lock(&g_mu);
@@ -987,6 +1109,7 @@ static void lib_why(int kind, const void *key, char *out, size_t cap) {
     for (unsigned b = 0; b < sizeof name / sizeof name[0]; b++) if (d & (1u << b) && o < cap) o += (size_t)snprintf(out + o, cap - o, " %s", name[b]);
 }
 static VkPipeline lib_make(int kind, const void *key, size_t klen, VkGraphicsPipelineCreateInfo *ci, VkGraphicsPipelineLibraryFlagsEXT part, int *refused, uint64_t vs, uint64_t fs) {
+    if (deadly_has(vs, fs)) return VK_NULL_HANDLE;
     uint64_t h = fnv(key, klen, 1469598103934665603ull);
     pthread_mutex_lock(&g_mu);
     void *hit;
@@ -1165,12 +1288,14 @@ static int par_fs_want(const gpl_parts *G) {
 // The two shader parts of P into part[*nparts..] (one with A_COMBINED), each made once, with the refusal's probe and the give-up. 0 = a part failed
 static int gpl_shader_parts(pstate *P, gpl_parts *G, VkPipeline *part, uint32_t *nparts) {
     VkPipelineShaderStageCreateInfo *pre = G->pre, *fs = G->fs; uint32_t npre = G->npre; VkRenderPass rp = G->rp; uint64_t vs_key = G->vs_key, fs_key = G->fs_key;
+    int ok = 1;
+    if (P->bary_gs_fs) bary_busy_begin(P->bary_gs_fs);
     if (g_pre_adapt & A_COMBINED) {
         VkPipelineShaderStageCreateInfo both[5]; uint32_t nb = 0; for (uint32_t i = 0; i < npre; i++) both[nb++] = pre[i]; if (fs) both[nb++] = *fs;
         VkGraphicsPipelineCreateInfo ci = {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, .pNext = &G->ri0, .stageCount = nb, .pStages = both, .pTessellationState = P->tess ? &P->ts : NULL,
                                            .pViewportState = &P->vp, .pRasterizationState = &P->rs, .pMultisampleState = &P->ms, .pDepthStencilState = &P->ds, .pDynamicState = &G->dy[L_PREFS], .layout = P->ci.layout,
                                            .renderPass = rp};
-        if (!(part[(*nparts)++] = lib_make(L_PREFS, &G->key, sizeof G->key, &ci, VK_GRAPHICS_PIPELINE_LIBRARY_PRE_RASTERIZATION_SHADERS_BIT_EXT | VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_SHADER_BIT_EXT, NULL, vs_key, fs_key))) return 0;
+        if (!(part[(*nparts)++] = lib_make(L_PREFS, &G->key, sizeof G->key, &ci, VK_GRAPHICS_PIPELINE_LIBRARY_PRE_RASTERIZATION_SHADERS_BIT_EXT | VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_SHADER_BIT_EXT, NULL, vs_key, fs_key))) ok = 0;
     } else {
         VkGraphicsPipelineCreateInfo ci = {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, .pNext = &G->ri0, .stageCount = npre, .pStages = pre, .pTessellationState = P->tess ? &P->ts : NULL,
                                            .pViewportState = &P->vp, .pRasterizationState = &P->rs, .pDynamicState = &G->dy[L_PRE], .layout = P->ci.layout, .renderPass = rp};
@@ -1194,12 +1319,14 @@ static int gpl_shader_parts(pstate *P, gpl_parts *G, VkPipeline *part, uint32_t 
                 if (!g_pre_adapt && giveup > 0 && nref >= giveup && !atomic_exchange(&g_gpl_off, 1))
                     VLOGQ(pso, "graphics pipeline libraries: off for this run: %d pre-rasterization libraries refused and none made (the probe found nothing to adopt); a pipeline the cache lacks is made whole (DM_VK_GPL_GIVEUP=0 keeps trying)", nref);
             }
-            return 0;
+            ok = 0;
+        } else {
+            if (par) { pthread_join(pth, NULL); atomic_fetch_add(&g_par_fs, 1); }
+            if (!(part[(*nparts)++] = par ? pj.p : lib_make(L_FS, &G->key.fs, sizeof G->key.fs, &cf, VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_SHADER_BIT_EXT, NULL, 0, fs_key))) ok = 0;
         }
-        if (par) { pthread_join(pth, NULL); atomic_fetch_add(&g_par_fs, 1); }
-        if (!(part[(*nparts)++] = par ? pj.p : lib_make(L_FS, &G->key.fs, sizeof G->key.fs, &cf, VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_SHADER_BIT_EXT, NULL, 0, fs_key))) return 0;
     }
-    return 1;
+    if (P->bary_gs_fs) bary_busy_end(P->bary_gs_fs);
+    return ok;
 }
 // The parts of P, each made once; then the link. VK_NULL_HANDLE = a part failed (the caller makes the whole pipeline). *ready (NULL: not asked): both shader parts were
 // made already when the link started (gpl_ready)
@@ -1357,6 +1484,17 @@ static int hw_enter(int heavy, int *cached) {
 static void hw_leave(int tok) {
     if (g_hw_i >= HW_MAX || tok < 0) { gate_leave(tok); return; }
     if (atomic_exchange(&g_hw[g_hw_i].tok, 0) >= 2) gate_leave(tok);   // (-1: handed back already)
+}
+// A prewarm key's compile: its gate token is kept here only while the driver compiles, so that a hold that ends with that compile stuck can hand its slot back
+// (prep_end); pw_leave gives back a token that was not
+static void hw_keep(int tok) {
+    if (tok < 0) return;
+    if (g_hw_i < 0) { int i = atomic_fetch_add(&g_hw_n, 1); g_hw_i = i < HW_MAX ? i : HW_MAX; }
+    if (g_hw_i < HW_MAX) { atomic_store(&g_hw[g_hw_i].tid, gettid()); atomic_store(&g_hw[g_hw_i].tok, tok + 2); }
+}
+static void pw_leave(int tok) {
+    int v = g_hw_i >= 0 && g_hw_i < HW_MAX ? atomic_exchange(&g_hw[g_hw_i].tok, 0) : 0;
+    if (v != -1) gate_leave(tok);   // (-1: handed back already)
 }
 static int hw_release(void) {   // the forced end of the hold (prep_end): every hold build's slot back, its thread at nice 19
     int n = 0;
@@ -2099,6 +2237,11 @@ static int pred_seconds_left(uint64_t now) {
     if (!end) return -1;
     return now >= end ? 0 : (int)((end - now + 999999999ull) / 1000000000ull);
 }
+// The hold ends by itself when no step checked anything for DM_VK_PREPARE_STALL_S (180; 0 never): a compile that does not come back kept the game at its start for good.
+// g_prep_idle_s: how long it has checked nothing, from the hold's loop (once a second); PREP_HUNG_S: from here on the compiles in flight count as stuck
+enum { PREP_HUNG_S = 60, PREP_ETA_S = 30 };
+static _Atomic unsigned g_hc_checked;   // the library's compute entries checked
+static vkpg_idle g_prep_idle; static _Atomic uint32_t g_prep_idle_s;   // (g_prep_idle under g_prep_mu)
 static void prep_end(const char *why) {   // why NULL: the stop's own reason (the hold's loop, pred_leave)
     pthread_mutex_lock(&g_prep_mu);
     int late = 0;
@@ -2113,7 +2256,9 @@ static void prep_end(const char *why) {   // why NULL: the stop's own reason (th
     pthread_cond_broadcast(&g_prep_cv);
     pthread_mutex_unlock(&g_prep_mu);
     if (!was) return;
-    int freed = late ? hw_release() : 0;   // (first: a frame's compile waits for no build of the hold from here on)
+    int hung = atomic_load(&g_prep_idle_s) >= PREP_HUNG_S;
+    int freed = late || hung ? hw_release() : 0;   // (first: a frame's compile waits for no build of the hold from here on)
+    if (hung) VRED("prepare: nothing checked for %u s, %d compiles still in the driver: their gate slots are handed back and the game goes on without them", (unsigned)atomic_load(&g_prep_idle_s), freed);
     atomic_store(&g_gate_t, 0);   // the slots read again at the next compile: gate_cap's own from now on
     VLOG("prepare: the game goes on (%s) after %.1f s: %u of %u pipeline keys checked, %u made, %u already in the pipeline cache, %u incompatible, %u left for the frame path%s",
          why, (now_ns() - g_prep_t0) / 1e9, (unsigned)atomic_load(&g_pw_checked), g_pw_target, (unsigned)atomic_load(&g_pw_made), (unsigned)atomic_load(&g_pw_had),
@@ -2123,12 +2268,14 @@ static void prep_end(const char *why) {   // why NULL: the stop's own reason (th
 }
 // Why vkpg_hold let the game go, for the log
 static const char *const PREP_WHY[] = {"", "DM_VK_PREPARE=0", "every key checked", "the device was lost", "the prewarm threads wait for memory maps that do not come back",
-                                       "DM_VK_PREPARE_MAX_S passed"};
+                                       "DM_VK_PREPARE_MAX_S passed", "nothing checked for DM_VK_PREPARE_STALL_S"};
 static int prep_state(int on) {
     uint64_t t = now_ns();
     int stalled = vkpg_spec_stalled(atomic_load(&g_gate_spec_since), t)   // (as nxhost_prepare_progress reports it: incomplete, no build allowed at these maps)
         && !vkpg_spec_mode(atomic_load(&g_gate_maps), atomic_load(&g_gate_mx), VKA_ENV("DM_VK_SPEC_MAPS_PCT", VKPG_SPEC_PCT), V.cache_ctl);
-    return vkpg_hold(on, g_pw_threads, (int)atomic_load(&g_pw_done), atomic_load(&g_prep) ? t - g_prep_t0 : 0, VKA_ENV("DM_VK_PREPARE_MAX_S", 0), stalled, vka_hung());
+    int st = vkpg_hold(on, g_pw_threads, (int)atomic_load(&g_pw_done), atomic_load(&g_prep) ? t - g_prep_t0 : 0, VKA_ENV("DM_VK_PREPARE_MAX_S", 0), stalled, vka_hung());
+    int idle = VKA_ENV("DM_VK_PREPARE_STALL_S", 180);
+    return st == VKPG_HOLD_ON && idle > 0 && atomic_load(&g_prep_idle_s) >= (uint32_t)idle ? VKPG_HOLD_IDLE : st;
 }
 // RssAnon of /proc/self/status in MiB (-1: unreadable)
 static long rss_anon_mb(void) {
@@ -2179,6 +2326,7 @@ void vka_pso_prepare_hold(void) {
     pthread_mutex_lock(&g_prep_mu);
     while (atomic_load(&g_prep)) {
         if (now_ns() - purged >= 5000000000ull) { mallopt(M_PURGE, 0); purged = now_ns(); }   // (as hold_give_back: the compiles' freed heap, 0.5-0.7 GB, also while more compile)
+        atomic_store(&g_prep_idle_s, vkpg_idle_s(&g_prep_idle, atomic_load(&g_pw_checked) + atomic_load(&g_hc_checked) + atomic_load(&g_pred_checked), atomic_load(&g_pso_paused), now_ns()));
         int st = prep_state(1);
         if (st != VKPG_HOLD_ON || atomic_load(&g_pred_stop)) {
             pthread_mutex_unlock(&g_prep_mu); prep_end(st != VKPG_HOLD_ON ? PREP_WHY[st] : NULL); pthread_mutex_lock(&g_prep_mu);
@@ -2194,7 +2342,7 @@ void vka_pso_prepare_hold(void) {
 }
 // The library's compute pass in the hold (hold_compute, before pw_main): its entries and how many are checked, for the status; g_hold_planned: the hold's whole count
 // is known (hold_plan)
-static _Atomic unsigned g_hc_total, g_hc_checked; static _Atomic int g_hold_planned;
+static _Atomic unsigned g_hc_total; static _Atomic int g_hold_planned;   // (g_hc_checked: above prep_end)
 // For the launcher (Native.prepareStatus, PrepareScreen): "<checked> <total> <seconds left or -1> <step> <builds being finished after a Skip, 0 none>" while the hold runs,
 // its whole count is known and it has run DM_VK_PREPARE_SHOW_MS, else "". One count over the hold's steps, the total fixed from its start: the recorded keys, the library's
 // compute entries still to make, the planned predictions. Step: the first not yet taken in that order (0 recorded, 1 compute, 2 predicted, 3 the predictions with a
@@ -2226,6 +2374,7 @@ __attribute__((visibility("default"))) void nxhost_pso_prepare_status(char *buf,
         int left = pred_seconds_left(now_ns());
         if (left >= 0 && eta > left) eta = left;
     }
+    if (atomic_load(&g_prep_idle_s) >= PREP_ETA_S) eta = -1;   // (nothing checked for a while: the pace says hours, "1352 min left")
     int lim = VKA_ENV("DM_VK_PREPARE_MAX_S", 0);
     if (lim > 0 && (eta < 0 || s + eta > lim)) eta = lim - s > 0 ? (int)(lim - s + 0.5) : 0;   // (a limit set ends the hold whatever is left: never promise more than that)
     snprintf(buf, n, "%u %u %d %d %d", (unsigned)done, (unsigned)tot, eta, step, atomic_load(&g_pred_stop) ? atomic_load(&g_pred_busy) : 0);
@@ -2430,6 +2579,7 @@ static void *pw_main(void *a) {
             if (cached && cs_cached(sh[5], &lay, image.uint_mask, image.sint_mask, &made)) built = made;
             else if (cached && !pw_wait_maps(&tok, heavy)) left = 1;
             else {
+                hw_keep(tok);
                 VkPipeline p = cs_obtain(sh[5], &lay, 1, &made, image.uint_mask, image.sint_mask, 0);
                 built = made && p;
                 if (made && !p) atomic_fetch_add(&g_pw_failed, 1);
@@ -2445,6 +2595,7 @@ static void *pw_main(void *a) {
                 if (cached && gfx_cached(&fk, h, sh, &lay, &k, &made)) built = made;   // (as the compute ones above)
                 else if (cached && !pw_wait_maps(&tok, heavy)) left = 1;
                 else {
+                    hw_keep(tok);
                     gval *g = gfx_obtain(&fk, h, len, sh, &lay, &k, 1, &made);
                     VkPipeline p = g ? __atomic_load_n(&g->p, __ATOMIC_ACQUIRE) : VK_NULL_HANDLE;
                     built = made && p;
@@ -2459,7 +2610,7 @@ static void *pw_main(void *a) {
             pthread_mutex_unlock(&g_pw_mu);
         }
         spec_end(key);   // (key is set only where spec_begin ran; a record found bad after it is ended too)
-        gate_leave(tok);
+        pw_leave(tok);
         if (left) atomic_fetch_add(&g_pw_left, 1); else if (made) atomic_fetch_add(&g_pw_made, 1); else if (!bad) atomic_fetch_add(&g_pw_had, 1);
         // Saves come from the replay thread's submissions (vka_pso_save), and the boot hold keeps the game from submitting: a run stopped or killed in the hold kept
         // none of its compiles, and the next run made them again (upstream: Ocarina of Time on Turnip, runs stopped at 90 s and 200 s of a 204 s hold saved nothing).
@@ -3075,7 +3226,7 @@ typedef struct {
 static cs_result cs_compile(VkDevice dev, PFN_vkCreateComputePipelines create, VkPipelineCache cache, VkPipelineCreateFlags flags,
                             vka_shader *cs, const vka_layout *lay, VkShaderModule mod, int track) {
     cs_result out = {.result = VK_ERROR_INITIALIZATION_FAILED};
-    if (mod) {
+    if (mod && !deadly_has(cs->key, 0)) {
         out.subgroup = (cs->e->flags & DMSH_VK_F_SUBGROUP) ? vka_shader_sg_pin(DMSH_VK_STAGE_CS) : 0;
         VkPipelineShaderStageRequiredSubgroupSizeCreateInfo rsg = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO, .requiredSubgroupSize = out.subgroup};
         for (unsigned i = 0; i < cs->e->bind_count; i++)

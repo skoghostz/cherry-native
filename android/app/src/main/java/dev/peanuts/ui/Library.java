@@ -511,6 +511,7 @@ public final class Library {
         watch(a);
         l.render();
         preloadIcons(a);
+        l.listIcons();
         if (!everScanned && !l.scanning && PeanutsPrefs.gameDir(a) != null) l.scan();
         if (!staleTimerStarted) { staleTimerStarted = true; UI.postDelayed(staleTick, STALE_TICK_MS); }
     }
@@ -576,6 +577,36 @@ public final class Library {
                 });
             }
         }, "peanuts-icons").start();
+    }
+
+    private static final Set<String> iconTried = new HashSet<>();   // (main thread)
+    /**
+     * The covers of the listed games the scan does not find: a .nup picked with the file picker or kept outside the game folders had its picture on its page, never on
+     * Home (issue 62). Each file is read once a process, on a thread of its own
+     */
+    private void listIcons() {
+        List<Upstream.Entry> todo = new ArrayList<>();
+        for (Object g : games) {
+            Upstream.Entry e = Upstream.entryOf(g);
+            if (e != null && !e.titleId.isEmpty() && !e.gameDir.isEmpty() && !icons.containsKey(e.titleId) && iconTried.add(e.titleId + "|" + e.gameDir)) todo.add(e);
+        }
+        if (todo.isEmpty()) return;
+        new Thread(() -> {
+            for (Upstream.Entry e : todo) {
+                Bitmap b = null;
+                try { File f = LibraryScanner.iconOf(a, e.titleId, new File(e.gameDir)); b = f == null ? null : BitmapFactory.decodeFile(f.getPath()); }
+                catch (RuntimeException x) { Log.w("peanuts", "icon of " + e.titleId + ": " + x); }
+                if (b == null) continue;
+                Bitmap got = b;
+                UI.post(() -> {
+                    if (icons.containsKey(e.titleId)) return;
+                    icons.put(e.titleId, got);
+                    BottomScreen.icon(e.titleId, got);
+                    Library l = current; TextView tile = l == null ? null : l.tiles.get(e.titleId);
+                    if (tile != null) Motion.cover(tile, got);
+                });
+            }
+        }, "peanuts-list-icons").start();
     }
 
     // ---- The scan ----
@@ -1426,7 +1457,8 @@ public final class Library {
         shelf = null; shelfCovers = Collections.emptyList(); facts = null; stage = null; keyBar = null;
         stageBox(false);   // shelf() takes the window's height for Row and Carousel again
         HomeDock.nameBar(frame(), null, null, null);
-        if (ondeviceCard != null && ondeviceCard.getParent() instanceof ViewGroup) ((ViewGroup) ondeviceCard.getParent()).removeView(ondeviceCard);
+        boolean cardAway = ondeviceCard != null && ondeviceCard.isAttachedToWindow() && ondeviceCard.getRootView() != box.getRootView();   // in the job's sheet: taken from there, the sheet stayed open and empty (issue 62)
+        if (!cardAway && ondeviceCard != null && ondeviceCard.getParent() instanceof ViewGroup) ((ViewGroup) ondeviceCard.getParent()).removeView(ondeviceCard);
         shown = sig;
 
         // the library's buttons (the header's, or the dock's on a phone upright) and the tabs
@@ -1506,7 +1538,7 @@ public final class Library {
         // the Building filter: the full cards, two per row
         if (filter == BUILDING) {
             List<View> full = new ArrayList<>();
-            if (pc != null) full.add(pc);
+            if (pc != null && !cardAway) full.add(pc);
             if (buildCard) full.add(buildCard(b));
             if (!full.isEmpty()) grid(full, fullColumns(), PUi.GAP, PUi.GAP);
             if (!buildCard) {   // upstream's own Prepare card stands for the build while it makes the shaders: Builds is a button of its own

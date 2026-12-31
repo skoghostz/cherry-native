@@ -1144,7 +1144,13 @@ void vka_part_split(void) { if (g_cb) chunk(); }   // the work recorded so far g
 // all of it was recorded then starts on the GPU while the rest is recorded. Donkey Kong Bananza's level (Adreno 840, DM_VK_GPUPROF): the extra splits cost no measurable GPU
 // time (20.2-20.5 ms a frame with them, 20.8-21.0 without); with the GPU clock floor the GPU finished 6-10 ms after recording instead of 10-33
 static inline void chunk_check(void) {
-    int gs = vka_gp_split();   // DM_VK_GPUPROF_SPLIT (vka_gprof.c): in the profiled frame a pass ends after every gs draws and opens again at the next one, with no new part
+    // DM_VK_PASS_DRAWS=n (live; default 512 on PanVK, else 0 = off): a pass ends after n draws and opens again, also when no part is left. A tiler keeps a whole pass's
+    // geometry in its heap until the pass ends, and a driver that cannot flush it halfway loses the device when the heap is full (issue 17: Mali-G720, 3,419 draws). Not a
+    // target of 16M pixels or more, whose store and load cost more
+    static int panvk = -1; if (panvk < 0) panvk = V.driver_id == VK_DRIVER_ID_MESA_PANVK;
+    int gs = vka_gp_split(), pd = gs > 0 ? 0 : VKA_ENV("DM_VK_PASS_DRAWS", panvk ? 512 : 0);
+    if (pd > 0 && g_cb && vka_rp_open_for(&S.rt, S.has_rt)) { uint32_t w = 0, h = 0; vka_rp_depth(&w, &h); if ((uint64_t)w * h < (16ull << 20)) gs = pd; }
+    // DM_VK_GPUPROF_SPLIT (vka_gprof.c): in the profiled frame a pass ends after every gs draws and opens again at the next one, with no new part
     if (gs > 0 && g_cb) {   // nd: draws in the open pass; ob: the draw about to come opens a pass (none open over its targets, or this split ended it)
         static uint64_t rp; static uint32_t nd; static int ob;
         if (vka_rp_open_for(&S.rt, S.has_rt)) {
@@ -1433,6 +1439,7 @@ static void clear_rect(vka_img *im, VkFormat fmt, VkImageAspectFlags asp, uint32
     int color = asp == VK_IMAGE_ASPECT_COLOR_BIT;
     if (!(im->usage & (color ? VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT : VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT))) {
         VRED_ONCE("partial clear of a texture that cannot be an attachment (serial %llu format %#x)", (unsigned long long)im->serial, im->d.format); return; }
+    if (color) vka_tex_relist(im, fmt, g_cb);
     VkImageView view = vka_view(im, fmt, nl > 1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D, im->aspect, lv, 1, l0, nl, NULL);
     if (!view) return;
     uint32_t w, h; level_size(im, lv, &w, &h);
@@ -1533,6 +1540,7 @@ static void color_masked(vka_img *im, VkFormat fmt, int kind, uint32_t lv, uint3
     VkPipeline p = im->usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT ? cmc_pipeline(fmt, im->samples, kind, mask) : VK_NULL_HANDLE;
     if (!p) { VRED_ONCE("colour clear with channel mask %#x (format %d): no pipeline or not a render target: left", mask, fmt); return; }
     uint32_t w, h; level_size(im, lv, &w, &h);
+    vka_tex_relist(im, fmt, g_cb);
     for (uint32_t l = l0; l < l0 + nl; l++) {   // a layer at a time: the vertex shader writes no layer
         VkImageView view = vka_view(im, fmt, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_COLOR_BIT, lv, 1, l, 1, NULL);
         if (!view) return;
@@ -2195,11 +2203,17 @@ static void dlss_eval(const p_dlss *o) {
     const int in_srgb = sfmt != VK_FORMAT_UNDEFINED ? cf.srgb : s->f.srgb, enc = of.vk == d->f.vk ? of.srgb : d->f.srgb;
     { void vka_fsr3_pre_exposure(float e); vka_fsr3_pre_exposure(o->pre_exposure); }
     {   // once per change: what the game hands DLSS (NGX's feature flags: 1 IsHDR, 2 MVLowRes, 4 MVJittered, 8 DepthInverted, 0x20 DoSharpening, 0x40 AutoExposure)
-        static uint64_t last; uint64_t sig = (uint64_t)ct->d.format << 48 | (uint64_t)ot->d.format << 32 | o->flags;
+        static uint64_t last; uint64_t sig = (uint64_t)ct->d.format << 48 | (uint64_t)ot->d.format << 32 | (uint64_t)(mode & 15) << 28 | (o->flags & 0xfffffff);
         if (sig != last) { last = sig;
-            VLOGQ(draw, "DLSS stand-in: colour NVN format %#x (VkFormat %d, %s), output NVN format %#x (VkFormat %d, %s), flags %#x (%s, auto exposure %s), pre-exposure %.3f",
-                 ct->d.format, s->f.vk, in_srgb ? "sRGB: read decoded" : "linear", ot->d.format, d->f.vk, enc ? "sRGB: written encoded" : "linear", o->flags,
+            VLOG("DLSS stand-in: DM_VK_DLSS=%d, %dx%d to %dx%d, colour NVN format %#x (VkFormat %d, %s), output NVN format %#x (VkFormat %d, %s), flags %#x (%s, auto exposure %s), pre-exposure %.3f",
+                 mode, iw, ih, ow, oh, ct->d.format, s->f.vk, in_srgb ? "sRGB: read decoded" : "linear", ot->d.format, d->f.vk, enc ? "sRGB: written encoded" : "linear", o->flags,
                  o->flags & 1 ? "HDR" : "LDR", o->flags & 0x40 ? "on" : "off", o->pre_exposure); }
+    }
+    if (VKA_ENV("DM_VK_DLSS_SHOW", 0) && o->tex[DLSS_MOTION]) {   // (Asterwake 9c22ebbd) the game's motion data as the picture: red = x, green = y, only the positive part (turn the camera both ways)
+        vka_img *m = vka_tex_get(o->tex[DLSS_MOTION], g_cb); uint32_t ml = 0;
+        VkImageView v = m && !m->rsc && (m->aspect & VK_IMAGE_ASPECT_COLOR_BIT) && m->samples <= 1 && vka_img_lv(m, &ml) ? vka_view(m, m->f.vk, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_COLOR_BIT, ml, 1, 0, 1, NULL) : VK_NULL_HANDLE;
+        uint32_t mw = m ? m->w >> ml : 0, mh = m ? m->h >> ml : 0;
+        if (v && vka_dlss_scale(g_cb, v, o->base[DLSS_MOTION][0], o->base[DLSS_MOTION][1], iw, ih, mw ? mw : 1, mh ? mh : 1, d, dl, dx, dy, ow, oh, enc)) { vka_img_read(m); vka_img_written(d, VKA_SUP_COPY); return; }
     }
     if (mode == 4) {   // FSR 3.1 (vka_fsr3.c): its inputs as a copy record's rectangles; FSR 1 / bilinear when it cannot run
         p_dlss_t2t f = {0};
@@ -2207,7 +2221,7 @@ static void dlss_eval(const p_dlss *o) {
         f.depth = o->tex[DLSS_DEPTH]; f.motion = o->tex[DLSS_MOTION]; memcpy(f.jitter, o->jitter, sizeof f.jitter); memcpy(f.mv, o->mv, sizeof f.mv); f.reset = o->reset;
         vka_img *z = f.depth ? vka_tex_get(f.depth, g_cb) : NULL, *m = f.motion ? vka_tex_get(f.motion, g_cb) : NULL;
         if (vka_rs_on()) { if (z && z->rsc && !vka_tex_rs_down(z, g_cb, RS_WHY_STANDIN)) z = NULL; if (m && m->rsc && !vka_tex_rs_down(m, g_cb, RS_WHY_STANDIN)) m = NULL; }   // PEANUTS (350): DM_RES_SCALE
-        if (!o->base[DLSS_DEPTH][0] && !o->base[DLSS_DEPTH][1] && !o->base[DLSS_MOTION][0] && !o->base[DLSS_MOTION][1] && vka_dlss_fsr3(g_cb, s, sfmt, d, enc, z, m, &f)) {
+        if (!o->base[DLSS_DEPTH][0] && !o->base[DLSS_DEPTH][1] && !o->base[DLSS_MOTION][0] && !o->base[DLSS_MOTION][1] && vka_dlss_fsr3(g_cb, s, sfmt, d, enc, z, m, &f, o->flags)) {
             vka_img_read(s); vka_img_read(z); vka_img_read(m); vka_img_written(d, VKA_SUP_COPY);
 #if VKA_MLFG
             if (capture) g_mlfg_recorded |= vka_mlfg_capture(g_cb, o, s, d, z, m, mode, g_job_frame_set ? g_job_frame : g_frame, g_frame);
@@ -2401,7 +2415,7 @@ static void mdx_copy(const uint64_t *inds, int n) {
         vk.vkCmdFillBuffer(g_cb, s.buf, d + 4, 8, 1);
         g_mdx[g_mdx_n].ind = inds[k]; g_mdx[g_mdx_n].buf = s.buf; g_mdx[g_mdx_n++].off = d; g_mdx_copies++;
         uint32_t w[2] = {0};
-        if (vka_cpu_read(inds[k], w, sizeof w) && w[1]) VRED_ONCE("indirect mesh draw record at %#llx has first workgroup %u (as the CPU sees it): not applied", (unsigned long long)inds[k], w[1]);
+        if (vka_cpu_read(inds[k], w, sizeof w) && w[1] > 1) VRED_ONCE("indirect mesh draw record at %#llx has first workgroup %u (as the CPU sees it): not applied", (unsigned long long)inds[k], w[1]);
     }
     vka_barrier(g_cb);   // before the indirect reads
     if (g_mdx_scans + g_mdx_splits == 1 || (g_mdx_scans + g_mdx_splits) % 20000 == 0)

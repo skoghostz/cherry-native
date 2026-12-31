@@ -55,6 +55,14 @@ final class Readiness {
         @Override public String toString() { return "[" + status + "] " + title + ": " + message; }
     }
 
+    /** A version fact ("1.3.284") of Vulkan 1.3 or newer */
+    static boolean vk13(String v) {
+        if (v == null) return false;
+        String[] p = v.trim().split("[^0-9]+");
+        try { return p.length >= 2 && (Integer.parseInt(p[0]) > 1 || (Integer.parseInt(p[0]) == 1 && Integer.parseInt(p[1]) >= 3)); }
+        catch (NumberFormatException e) { return false; }
+    }
+
     /** What the host needs whatever the game: vka_dev.c stops without the first ones (Vulkan 1.3, the queue, timeline semaphores, dynamic rendering), and without
      *  placed memory maps, update-after-bind texture tables or a swapchain it runs but draws or shows nothing (its [RED] lines say so) */
     static final List<Req> HOST = Collections.unmodifiableList(List.of(

@@ -40,3 +40,23 @@ shader_note	Resident Evil 4 shaders
 depth_mode	zero
 # The RE Engine's prepass and material vertex shaders give depths a few ulps apart on mobile drivers: EQUAL drawn as LEQUAL / GEQUAL (docs/reference/rendering.md)
 depth_eq_relax	1
+# the engine reaches its buffers by address: one over several pieces of its virtual pool is bound whole (docs/env_switches.tsv DM_VK_SSBO_OPEN)
+ssbo_open	1
+# Its occlusion test draws the objects' boxes in 256x128 with a pixel shader that only stores "visible": tested after the shader, as Vulkan does with one that stores, every hidden box
+# counted as visible. No NVN2 section gives the early tests' flag yet (dmsh_build.py job_for: 0 of its 18,217 pixel shaders has the mode), so it is set here (DM_VK_EARLY_STORES)
+# Off again after 354v5 on the Adreno 830 with Turnip: the picture flickered and the 256x128 pass cost the same (6.6-7.7 ms), so the test's result is not safe to use this way
+early_stores	0
+# Turnip renders straight to memory: its tile memory runs the vertex-heavy depth prepass twice (Swap2-Native, Orbitals: 8.7 -> 5.4 ms), and storing a D32S8 depth pass from it can leave out
+# blocks, so an earlier frame's depth shows (Swap2-Native, Street Fighter 6 on an Adreno 830). Not measured on this game
+turnip_env	TU_DEBUG=sysmem
+# the material shaders weigh each vertex's attributes themselves (LDTRAM): the barycentric weights are kept on drivers that have them (vk_android_spv.py per_vertex_native; pull request 59)
+shader_vk_per_vertex	1
+# Its DLSS (640x360 to 1280x720 in handheld mode) runs on the stand-in upscaler. GSR 2 leaves a one-pixel dot pattern on hair, faces and leaves when the view moves, as in
+# The Witcher 3 (040012F028BC2000); FSR 3.1 is the one that did not there. Not yet compared on this game
+dlss_standin	1
+recommend	any	upscaler=fsr3
+
+# phones with 12 GB or less (vka_lowram.h; DM_VK_LOW_RAM=0 turns them off; pull request 59, issues 56 and 57: the game was closed for memory)
+low_ram_place_part_mb	256
+low_ram_img_cache_max_mb	512
+low_ram_app_pool_mb	5632

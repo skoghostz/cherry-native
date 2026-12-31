@@ -40,10 +40,16 @@ namespace Ryujinx.Graphics.Shader.Instructions
             Operand src = AGpr(x.Ra);
             Operand active = EmitBallot(context, Const(IrConsts.True));
             Operand acc = null;
+            bool wide = context.TranslatorContext.GpuAccessor.QueryHostSubgroupSize() > 32;
+            Operand seg = wide ? context.BitwiseAnd(ALaneId(context), Const(31)) : null;
 
+            // nxnative: on a host subgroup wider than the warp the value of lane seg ^ d comes from ShuffleXor with the constant mask d (one native shuffle; the shuffle by
+            // (lane & ~31) | K is a loop of 32 passes on Mesa's ir3, as in AMatch), and whether it is active from the active mask's bit seg ^ d. The reduction's operations
+            // are commutative and associative, so the order the lanes join in changes nothing
             for (int lane = 0; lane < 32; lane++)
             {
-                Operand v = AShuffle(context, src, Const(lane));
+                Operand srcLane = wide ? context.BitwiseExclusiveOr(seg, Const(lane)) : Const(lane);
+                Operand v = wide ? (lane == 0 ? src : context.ShuffleXor(src, Const(lane))) : AShuffle(context, src, Const(lane));
                 Operand r = acc == null ? v : op switch
                 {
                     0 => context.BitwiseAnd(acc, v),
@@ -53,7 +59,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
                     4 => signed ? context.IMinimumS32(acc, v) : context.IMinimumU32(acc, v),
                     _ => signed ? context.IMaximumS32(acc, v) : context.IMaximumU32(acc, v),
                 };
-                Operand on = context.ICompareNotEqual(context.BitwiseAnd(context.ShiftRightU32(active, Const(lane)), Const(1)), Const(0));
+                Operand on = context.ICompareNotEqual(context.BitwiseAnd(context.ShiftRightU32(active, srcLane), Const(1)), Const(0));
 
                 // The first active lane starts the reduction; lanes that are not active leave it as it is
                 acc = acc == null ? context.ConditionalSelect(on, v, Const(op == 0 ? -1 : op == 4 ? (signed ? int.MaxValue : -1) : op == 5 ? (signed ? int.MinValue : 0) : 0))
@@ -76,16 +82,41 @@ namespace Ryujinx.Graphics.Shader.Instructions
             Operand active = EmitBallot(context, Const(IrConsts.True));
             Operand same = Const(0);
 
-            for (int lane = 0; lane < 32; lane++)
+            if (context.TranslatorContext.GpuAccessor.QueryHostSubgroupSize() > 32)
             {
-                Operand eq = context.ICompareEqual(AShuffle(context, lo, Const(lane)), lo);
+                // nxnative: a host subgroup wider than the warp (Adreno's 64 lanes) compares this lane with lane ^ d of its own 32-lane segment, d = 1..31, by ShuffleXor
+                // with a constant mask: one native shuffle each. The shuffle by (lane & ~31) | K below has a different source offset in every lane, which Mesa's ir3
+                // lowers to a loop with one pass per distinct offset (32 here), so each MATCH cost 32 x 32 shuffle passes: Resident Evil Requiem's culling compute
+                // f4bd58fc8cf1af9a (512 such shuffles) took 100-150 ms a frame on an Adreno 830, and Street Fighter 6's 0e97e75ef514f155 spilled registers
+                Operand seg = context.BitwiseAnd(ALaneId(context), Const(31));
+                same = context.ShiftLeft(Const(1), seg);
 
-                if (u64)
+                for (int d = 1; d < 32; d++)
                 {
-                    eq = context.BitwiseAnd(eq, context.ICompareEqual(AShuffle(context, hi, Const(lane)), hi));
-                }
+                    Operand eq = context.ICompareEqual(context.ShuffleXor(lo, Const(d)), lo);
 
-                same = context.BitwiseOr(same, context.ConditionalSelect(eq, Const(1 << lane), Const(0)));
+                    if (u64)
+                    {
+                        eq = context.BitwiseAnd(eq, context.ICompareEqual(context.ShuffleXor(hi, Const(d)), hi));
+                    }
+
+                    Operand bit = context.ShiftLeft(Const(1), context.BitwiseExclusiveOr(seg, Const(d)));
+                    same = context.BitwiseOr(same, context.ConditionalSelect(eq, bit, Const(0)));
+                }
+            }
+            else
+            {
+                for (int lane = 0; lane < 32; lane++)
+                {
+                    Operand eq = context.ICompareEqual(AShuffle(context, lo, Const(lane)), lo);
+
+                    if (u64)
+                    {
+                        eq = context.BitwiseAnd(eq, context.ICompareEqual(AShuffle(context, hi, Const(lane)), hi));
+                    }
+
+                    same = context.BitwiseOr(same, context.ConditionalSelect(eq, Const(1 << lane), Const(0)));
+                }
             }
 
             same = context.BitwiseAnd(same, active);

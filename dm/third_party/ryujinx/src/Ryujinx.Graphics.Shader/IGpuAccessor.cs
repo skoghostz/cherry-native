@@ -96,6 +96,14 @@ namespace Ryujinx.Graphics.Shader
         }
 
         /// <summary>
+        /// The bytes of a Switch 2 mesh program's shared stage memory after its output planes (control +0x5c; the job's "mesh_shared"), 0 for none.
+        /// </summary>
+        int QueryMeshShaderSharedBytes()
+        {
+            return 0;
+        }
+
+        /// <summary>
         /// Gets a span of the specified memory location, containing shader code.
         /// </summary>
         /// <param name="address">GPU virtual address of the data</param>

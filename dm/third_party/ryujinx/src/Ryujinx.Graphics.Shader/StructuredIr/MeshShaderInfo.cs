@@ -33,6 +33,26 @@ namespace Ryujinx.Graphics.Shader.StructuredIr
         // The primitive id's value code (the second header's system value at attribute 0x60, byte 0x35 bit 0, which comes before the generics); per primitive only
         public const int PrimitiveIdValue = PointSizePlane + 1;
 
+        // The viewport mask's value code (the second header's system value at attribute 0x3a0, byte 0x4f bit 0, after the generics), one word per primitive, bit i = drawn in
+        // viewport i; per primitive only. Viewport 0 is the only one drawn here, so bit 0 clear culls the primitive (CullPrimitiveEXT; Mesa NAK lowers gl_CullPrimitiveEXT to
+        // this mask). Final Fantasy VII Rebirth: 306 programs
+        public const int ViewportMaskValue = PrimitiveIdValue + 1;
+
+        // Cull distance slot i's plane code is CullDistancePlane + i (the SPH output map's byte 0x48, after the generics; the slot is a cull distance by the control section's
+        // mask at +0x91: shader_split.py mesh_facts); per vertex only. A primitive with one of them negative at all of its corners is culled, by the entry point itself
+        // (SpirvMeshEntry.cs). Final Fantasy VII Rebirth: 1,069 programs. This and the shared area below after Swap2-Native 80d7f77 (MIT)
+        public const int CullDistancePlane = 144;
+        public const int MaxDistances = 8;
+
+        // The shared area, mode 0xb800 in a mesh program: the stage memory right after the planes (control +0x5c bytes, IGpuAccessor.QueryMeshShaderSharedBytes), addressed from
+        // PlaneWords x 4 on and used as workgroup memory (Final Fantasy VII Rebirth: 376 programs keep 384 bytes there; Resident Evil Requiem: 3 store a copy of their
+        // vertices). SharedWords + 1 words: a word outside the area lands in the last
+        public int SharedBytes { get; init; }
+        public int SharedWords => (SharedBytes + 3) / 4;
+        public int SharedMemoryId { get; private set; } = -1;
+        public int[] CullPlanes => Planes.Where(p => p >= CullDistancePlane).ToArray();
+        public bool HasViewportMask => PrimitivePlanes.Contains(ViewportMaskValue);
+
         public bool IsTask { get; }
         public bool IsMesh => !IsTask;
         public int MaxVertices { get; }
@@ -87,7 +107,7 @@ namespace Ryujinx.Graphics.Shader.StructuredIr
                     throw new NotSupportedException($"mesh program with {MaxVertices} vertices / {MaxPrimitives} primitives at most (1-256 each)");
                 }
 
-                if (Planes.Any(p => p < 0 || p > PointSizePlane) || PrimitivePlanes.Any(p => p != NoOutput && p != PrimitiveIdValue && (p < 4 || p >= 4 + 4 * 32)) || PadLocations.Any(g => g < 0 || g >= 32) ||
+                if (Planes.Any(p => p < 0 || (p > PointSizePlane && p < CullDistancePlane) || p >= CullDistancePlane + MaxDistances) || PrimitivePlanes.Any(p => p != NoOutput && p != PrimitiveIdValue && p != ViewportMaskValue && (p < 4 || p >= 4 + 4 * 32)) || PadLocations.Any(g => g < 0 || g >= 32) ||
                     Planes.Distinct().Count() != Planes.Length || PrimitivePlanes.Where(p => p != NoOutput).Distinct().Count() != PrimitivePlanes.Count(p => p != NoOutput))
                 {
                     throw new NotSupportedException($"mesh layout with a plane code out of range or repeated ({string.Join(", ", layout)})");
@@ -96,6 +116,12 @@ namespace Ryujinx.Graphics.Shader.StructuredIr
                 if (PrimitiveVertices is not (1 or 3))
                 {
                     throw new NotSupportedException($"mesh program with {PrimitiveVertices} vertices per primitive (job \"mesh_topology\": 1 points, 3 triangles)");
+                }
+
+                // The points past the count are culled through the same flag; no such program is known
+                if (Points && (HasViewportMask || CullPlanes.Length != 0))
+                {
+                    throw new NotSupportedException($"point mesh program with a viewport mask or a cull distance ({string.Join(", ", layout)})");
                 }
 
                 // A point's size is the program's to write (VK_EXT_mesh_shader without maintenance5: a point mesh writes PointSize); a point program that writes none would
@@ -167,6 +193,15 @@ namespace Ryujinx.Graphics.Shader.StructuredIr
             }
         }
 
+        // A mesh program's shared area, when an instruction names it (Instructions/InstEmitAmpereMesh.cs)
+        public void DeclareShared(ShaderProperties properties)
+        {
+            if (SharedMemoryId < 0)
+            {
+                SharedMemoryId = properties.AddSharedMemory(new MemoryDefinition("mesh_shared", AggregateType.Array | AggregateType.U32, SharedWords + 1));
+            }
+        }
+
         public static MeshShaderInfo Create(TranslationFlags flags, IGpuAccessor gpuAccessor)
         {
             bool task = flags.HasFlag(TranslationFlags.TaskShader);
@@ -180,7 +215,7 @@ namespace Ryujinx.Graphics.Shader.StructuredIr
                 throw new NotSupportedException("a program cannot be both a task and a mesh program");
             }
 
-            return new MeshShaderInfo(task, gpuAccessor.QueryMeshShaderLayout(), task ? 3 : gpuAccessor.QueryMeshShaderTopology()) { GlDepthSpecId = gpuAccessor.QueryMeshShaderGlDepthSpecId() };
+            return new MeshShaderInfo(task, gpuAccessor.QueryMeshShaderLayout(), task ? 3 : gpuAccessor.QueryMeshShaderTopology()) { GlDepthSpecId = gpuAccessor.QueryMeshShaderGlDepthSpecId(), SharedBytes = task ? 0 : gpuAccessor.QueryMeshShaderSharedBytes() };
         }
     }
 }

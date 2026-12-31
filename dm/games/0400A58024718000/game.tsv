@@ -24,11 +24,14 @@ zip_store	.pak:.metallib
 # ---- Memory ----
 # Startup reservations reach 39.02 GiB into the alias region (32.00 GiB at main+0x38a67fc and 6.88 GiB at main+0x3c0eefc).
 # Keep 640 MiB outside the 40 GiB alias region for stack and heap (heap check measured 0.12 GiB).
-mem_reserve	0xA28000000
-mem_alias	0xA00000000
+# 68 GiB for a 64 GiB alias region: the opening map reserves more ranges past the 40 GiB of startup (Swap2-Native 80d7f77)
+mem_reserve	0x1100000000
+mem_alias	0x1000000000
 mem_stack	0x10000000
 app_pool	0x240000000
 sys_resource	0x2800000
+core_mask	0x3f
+ideal_core	0
 
 # ---- Shader split ----
 shader_groups	re_chunk=sdf
@@ -39,3 +42,8 @@ shader_note	0400A58024718000 shaders
 depth_mode	zero
 # The RE Engine's prepass and material vertex shaders give depths a few ulps apart on mobile drivers: EQUAL drawn as LEQUAL / GEQUAL (docs/reference/rendering.md)
 depth_eq_relax	1
+# the engine reaches its buffers by address: one over several pieces of its virtual pool is bound whole (docs/env_switches.tsv DM_VK_SSBO_OPEN)
+ssbo_open	1
+# Its materials' pixel shaders store texture page requests, which kept every hidden fragment shaded in full (DM_VK_EARLY_STORES; Swap2-Native 80d7f77)
+early_stores	1
+graphics_scale	1280x720	2	handheld

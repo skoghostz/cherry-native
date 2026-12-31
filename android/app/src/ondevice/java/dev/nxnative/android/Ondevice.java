@@ -479,7 +479,10 @@ final class Ondevice {
         Ui.add(box, close, 8);
         dlg[0] = sheetDialog = new PadFocus.Builder(a).setView(box).create();
         sheetDialog.setCanceledOnTouchOutside(true);
-        sheetDialog.setOnDismissListener(d -> { sv.removeAllViews(); box.removeAllViews(); });
+        sheetDialog.setOnDismissListener(d -> {
+            sv.removeAllViews(); box.removeAllViews();
+            if (panel != null && panel.a == a && panel.view.getVisibility() == View.VISIBLE && panel.view.getParent() == null && !a.isFinishing()) a.refresh();   // Home may list the card again
+        });
         android.view.Window w = sheetDialog.getWindow();
         if (w != null) {
             w.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(0));   // the card brings its own rounded corners

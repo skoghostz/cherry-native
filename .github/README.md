@@ -36,14 +36,14 @@ access**, then add your game with the **+** button and tap **Build**.
 Pick the APK that matches your phone's **Android version** and **GPU**. All three read the same game folders and saves.
 
 > [!IMPORTANT]
-> **Check your Android version first** (Settings › About phone › Android version). The APK name says the minimum:
-> `-android13` needs **Android 13 or newer**; `-android10` needs **Android 10 or newer**.
-> On Android 10, 11 or 12 the Standard APK does not install ("App not installed" / "There was a problem parsing the package"): take Legacy (Snapdragon) or Mali.
+> **Check your Android version first** (Settings › About phone › Android version). 
+> Standard needs **Android 12 or newer**; the APKs named `-android10` need **Android 10 or newer**.
+> On Android 10 or 11 the Standard APK does not install ("App not installed" / "There was a problem parsing the package"): take Legacy (Snapdragon) or Mali.
 
 | | **Standard** | **Legacy** | **Mali** |
 |---|---|---|---|
-| APK | `CherryNative-…-standard-android13.apk` | `CherryNative-…-legacy-android10.apk` | `CherryNative-…-mali-android10.apk` |
-| **Android** | **13, 14, 15, 16** (not 10–12) | **10, 11, 12, 13, 14, 15, 16** | **10, 11, 12, 13, 14, 15, 16** |
+| APK | `CherryNative-…-standard.apk` | `CherryNative-…-legacy-android10.apk` | `CherryNative-…-mali-android10.apk` |
+| **Android** | **12, 13, 14, 15, 16** (not 10 or 11) | **10, 11, 12, 13, 14, 15, 16** | **10, 11, 12, 13, 14, 15, 16** |
 | GPU | Snapdragon (Adreno 6xx, 7xx, 8xx) | Older Snapdragon (Adreno 6xx) | MediaTek Dimensity, Exynos, Tensor (Arm Mali / Immortalis) |
 | CPU | 64-bit ARM (arm64-v8a) | 64-bit ARM (arm64-v8a) | 64-bit ARM (arm64-v8a) |
 | RAM | 8 GB+ for Switch 1, 12 GB+ for Switch 2 | 3 to 6 GB | 8 GB+ for Switch 1, 12 GB+ for Switch 2 |
@@ -56,15 +56,15 @@ Pick the APK that matches your phone's **Android version** and **GPU**. All thre
 Not sure? Go in this order:
 
 1. **Mali or Immortalis GPU** (MediaTek, Exynos, Tensor) → **Mali**, on any Android from 10.
-2. **Snapdragon on Android 10, 11 or 12** → **Legacy** (Standard does not install there).
+2. **Snapdragon on Android 10 or 11** → **Legacy** (Standard does not install there).
 3. **Snapdragon with 6 GB of RAM or less** → **Legacy**.
-4. **Any other Snapdragon on Android 13 or newer** → **Standard**.
+4. **Any other Snapdragon on Android 12 or newer** → **Standard**. Switch 2 games need a Vulkan 1.3 driver.
 
 Free storage: a game needs room for its shaders and pack, about 1.3× the size of the game plus 0.5 GB (the app shows the estimate before Prepare).
 
 ## What you need
 
-- A phone or handheld that matches one of the flavours above (Android 13+ for Standard, Android 10+ for Legacy and Mali).
+- A phone or handheld that matches one of the flavours above (Android 12+ for Standard, Android 10+ for Legacy and Mali).
 - Your own dump of the game: a folder (`base/`, `updates/`, `dlc/`) or an NSP made from your own console.
 - For Switch 1 games, the keys and firmware dumped from your own console.
 
@@ -104,7 +104,7 @@ These left the experimental list: the developer or a player ran them on an Andro
 
 | Game | Title ID | Version | Result | Tested by |
 |---|---|---|---|---|
-| Resident Evil 4 | `0400569027BF4000` | v131072 | Runs, gameplay reached. The scene is still far too dark and some GPUs stop on a hang | the developer, [DrMarte-67](https://github.com/DrMarte-67) |
+| Resident Evil 4 | `0400569027BF4000` | v131072 | Draws its whole picture in the 354 test builds with a Turnip driver, about 15 to 22 fps on a Snapdragon 8 Elite. The Qualcomm driver 891.14 still draws it black | the developer, [DrMarte-67](https://github.com/DrMarte-67) |
 | ELDEN RING Tarnished Edition | `0400F5802371E000` | v0 (1.0.1) | Tested on a Snapdragon phone. Has its own settings page, from Elden Native | the developer |
 | The Witcher 3: Wild Hunt — Nintendo Switch 2 Edition | `040012F028BC2000` | v0 (5.01) | Runs with the right picture since 1.2.1, about 26 to 30 fps on a Snapdragon 8 Elite. Plants still shimmer while the camera moves, and heat lowers the frame rate | the developer, [Drik0](https://github.com/Drik0) |
 | Xenoblade Chronicles: Definitive Edition – Nintendo Switch 2 Edition | `0400FF500E34A001` | v0 (2.0.0) | Crashed at start on 349. Fixed in 351, waiting for a new test | [halasik3](https://github.com/halasik3) |
@@ -408,9 +408,10 @@ The app tells you if your dump is another version.
 
 ## Help wanted: RE Engine games
 
-Resident Evil 4 (and probably other Capcom games on the RE Engine) starts and reaches gameplay, but its picture is still wrong and **we have not solved it**. If you know Vulkan, NVN or this engine, please take a look:
+Resident Evil 4 (and probably other Capcom games on the RE Engine) draws its whole picture since build 354, but it is still slow. If you know Vulkan, NVN or this engine, please take a look:
 
-- **Resident Evil 4:** the scene is almost black. The G-buffer's albedo is mostly black, and the material block its shaders point to is never filled: it reads zeros. It depends on the view: facing one way the albedo is right. Indirect culling and the pipelines were ruled out.
+- **Speed:** about 15 to 22 fps on a Snapdragon 8 Elite, limited by the GPU. The materials, the depth prepass and a 256x128 occlusion pass cost the most.
+- **Qualcomm driver 891.14:** the materials are black. Sparse buffers there do not accept the memory type the game's pools live in.
 
 The Witcher 3 was on this list until 352. Its picture is right now, thanks to [Drik0](https://github.com/Drik0)'s pull requests.
 
@@ -426,6 +427,8 @@ Cherry Native exists thanks to these projects and the people behind them:
 - **[Banana Native](https://git.eden-emu.dev/Wick3dPhant0m/BananaNative)** by moceure and its contributors: the Switch 2 side.
 - **[Peanuts Native](https://github.com/igawa6/peanuts-native)** by igawa6 and its contributors: the Switch 1 side and much of the interface.
 - **[nxnative](https://github.com/seedds/nxnative)** by seedds: the base both projects are built on, and everything it credits. Its Switch 2 profiles and The Witcher 3's shader-cache readers are in Cherry too.
+- **[Swap2-Native](https://github.com/mamcjr/Swap2-Native)** by its contributors: Resident Evil 4's motion fix and faster RE Engine shaders, mesh programs, and Ocarina of Time work (MIT).
+- **[pragmata-android-lab](https://github.com/KintsugiVK/pragmata-android-lab)** by KintsugiVK: PRAGMATA's shader queue and memory settings (GPL-3.0).
 - **[Elden Native](https://github.com/0xm3trix/elden-native)** by 0xm3trix: ELDEN RING's settings and fixes, and the tessellation modes every Switch 2 game uses.
 - **[DroidPlay Core](https://github.com/enjoyerofslop/droidplay-core)** by enjoyerofslop and its contributors: mesh shaders on GPUs with 16-lane subgroups.
 - **[ZeroFG](https://github.com/ZeroFGLabs/ZeroFG)** by hy300leosquizz and its contributors: frame generation without Lossless Scaling.

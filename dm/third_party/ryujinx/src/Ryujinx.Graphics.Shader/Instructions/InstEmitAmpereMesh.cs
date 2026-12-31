@@ -38,6 +38,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
         //   2 0x923 / 0x3800  mesh: the task memory its task wrote (word 0 the mesh workgroup's index, records from 0x10)
         //   3 0x927 / 0xb800  task: the task memory (+4 = the mesh workgroups to launch); 0xb400, and 0x3400 for window 2, the same memory by half-words
         //   4 0x927 / 0xf800  mesh: the per-vertex planes (one 0x80-byte plane per output component, 32 vertices a chunk), then the per-primitive values
+        //     0x923 / 0x927 / 0xb800  mesh: its shared area after the planes, read and written as workgroup memory (MeshShaderInfo.SharedBytes)
         //     0x923 / 0xf800  mesh: the same memory read back (the word its plane stores left there)
         //   5 0x927 / 0x8000  mesh: the primitive index bytes (4 + n t ..., n the vertices per primitive: MeshShaderInfo.PrimitiveVertices), 8-bit stores
         //   6 0x927 / 0x8800  mesh: the counts header (byte 3 = the primitive count), 8-bit stores
@@ -48,6 +49,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
             TaskMemoryRead,
             TaskMemoryReadBack,
             TaskMemoryWrite,
+            MeshShared,
             VertexPlanesRead,
             VertexPlanes,
             PrimitiveIndices,
@@ -88,6 +90,11 @@ namespace Ryujinx.Graphics.Shader.Instructions
                 ? mode switch { 0x7800 => AStageWindow.Header, 0x3800 or 0x3400 => AStageWindow.TaskMemoryRead, 0xb800 or 0xb400 => AStageWindow.TaskMemoryReadBack, 0xf800 => AStageWindow.VertexPlanesRead, _ => AStageWindow.None }
                 : mode switch { 0xb800 or 0xb400 => AStageWindow.TaskMemoryWrite, 0xf800 => AStageWindow.VertexPlanes, 0x8000 => AStageWindow.PrimitiveIndices, 0x8800 => AStageWindow.PrimitiveHeader, _ => AStageWindow.None };
 
+            if (mesh.IsMesh && mode == 0xb800)
+            {
+                window = AStageWindow.MeshShared;
+            }
+
             // Bits 74..75 of the instruction are the access width (2: a word, 1: an unsigned half-word; Mesa NAK's OpIsberd / OpIsbewr): the task memory's 16-bit entries
             // (Fast Fusion's tasks list their meshlets so). After nxnative's "Subword task and mesh payload accesses"
             bool half = (mode & 0xc00) == 0x400;
@@ -115,6 +122,30 @@ namespace Ryujinx.Graphics.Shader.Instructions
                 half ? context.BitfieldExtractU32(word, context.ShiftLeft(context.BitwiseAnd(byteAddress, Const(2)), Const(3)), Const(16)) : word;
 
             Operand address = x.Ra == RegisterConsts.RegisterZeroIndex ? Const(offset) : context.IAdd(Register(x.Ra, RegisterType.Gpr), Const(offset));
+
+            if (window == AStageWindow.MeshShared)
+            {
+                if (mesh.SharedBytes == 0)
+                {
+                    throw AFail(context, "stage memory mode 0xb800 in a mesh program without a shared area (control +0x5c is 0)");
+                }
+
+                mesh.DeclareShared(context.ResourceManager.Properties);
+
+                // The area starts where the planes end; a word before it wraps past the end, and both land in the spare last word
+                Operand at = context.IMinimumU32(context.ISubtract(context.ShiftRightU32(address, Const(2)), Const(mesh.PlaneWords)), Const(mesh.SharedWords));
+
+                if (!load)
+                {
+                    context.Store(StorageKind.SharedMemory, mesh.SharedMemoryId, at, x.Rb == RegisterConsts.RegisterZeroIndex ? Const(0) : Register(x.Rb, RegisterType.Gpr));
+                }
+                else if (x.Rd != RegisterConsts.RegisterZeroIndex)
+                {
+                    ASet(context, x, context.Load(StorageKind.SharedMemory, mesh.SharedMemoryId, at));
+                }
+
+                return;
+            }
 
             switch (window)
             {
@@ -199,6 +230,17 @@ namespace Ryujinx.Graphics.Shader.Instructions
                 case AStageWindow.VertexPlanes:
                     // Not masked: the word goes to MeshPlaneStore, which drops a word outside the vertex and per-primitive chunks
                     context.Store(StorageKind.SharedMemory, mesh.PlaneMemoryId, context.ShiftRightU32(address, Const(2)), value);
+                    break;
+
+                case AStageWindow.PrimitiveHeader when x.Ra != RegisterConsts.RegisterZeroIndex || offset >= 4:
+                    // A whole word of the primitive area, its bytes in big-endian order: the count is byte 3 of word 0, and the words after it hold four packed index bytes
+                    // each (Kunitsu-Gami's 53c9b74aa94e1ca8 stores them at [lane * 12 + {7, 11, 15}]; after nxnative's "Packed 32-bit big-endian primitive stores")
+                    for (int i = 0; i < 4; i++)
+                    {
+                        Operand at = context.BitwiseOr(context.BitwiseAnd(address, Const((mesh.PrimitiveWords - 1) & ~3)), Const(i));
+                        context.Store(StorageKind.SharedMemory, mesh.PrimitiveMemoryId, at, context.BitwiseAnd(context.ShiftRightU32(value, Const(8 * (3 - i))), Const(0xff)));
+                    }
+
                     break;
 
                 default:

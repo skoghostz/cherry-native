@@ -135,9 +135,13 @@ static void stamp_page(range_t *r, uintptr_t p) {
     // must invalidate that cached clock, as the page stays writable until the next upload protects it again.
     atomic_fetch_add(&g_now, 1);
 }
+// Pages are stamped on both sides of the mprotect that makes them writable. Before: from the moment the kernel changes the page another thread's store does not fault, and an
+// upload that hashed it must not find the page clean (it kept the old picture: a stale texture until the next write). After: a stamp taken in between is older than a store that
+// follows it, and that store does not fault either (Swap2-Native 228f6c7, MIT; seen in Asterwake and Banana Native 1e53971d too)
 // The caller has already changed the state from PROT to BUSY. 0 = done; else the errno: the page is still read-only, so it stays PROT (NONE is always writable) and the caller
 // reports it as not released (a fault on it then reaches the crash handler, which says what it is, instead of re-executing the write forever)
 static int unprotect_page(range_t *r, uintptr_t p) {
+    stamp_page(r, p);
     if (mp(r->base + (p << g_shift), g_pg, PROT_READ | PROT_WRITE)) { atomic_store(&r->state[p], PG_PROT); return 1; }
     stamp_page(r, p);
     atomic_store(&r->state[p], PG_NONE);
@@ -244,6 +248,7 @@ static void release_pages(range_t *r, uintptr_t p, uintptr_t q, _Atomic uint64_t
         int took = st == PG_PROT && atomic_compare_exchange_strong(&r->state[i], &st, PG_BUSY);
         if (took) { if (!open) { run = i; open = 1; } continue; }
         if (open) {
+            for (uintptr_t k = run; k < i; k++) stamp_page(r, k);   // before and after, as unprotect_page
             if (mp(r->base + (run << g_shift), (i - run) << g_shift, PROT_READ | PROT_WRITE)) {
                 // Linux changes protection mapping by mapping, so part of the run may have become writable: page by page, each page's state as it ends up
                 for (uintptr_t k = run; k < i; k++) {

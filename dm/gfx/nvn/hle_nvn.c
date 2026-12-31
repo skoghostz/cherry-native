@@ -1156,7 +1156,10 @@ static prog_keys_t *pk_capture(int n, const NVNshaderData *sd) {
     uint16_t off[7] = {0};
     for (int i = 0; i < n; i++) {
         uint32_t ver = sd[i].control ? ctl_version(sd[i].control) : 0, size = 0, ncode;
-        if (ver == 0xc9) size = NVN2_CAPTURE_SIZE;
+        if (ver == 0xc9) {   // with its transform feedback table, [+0xc4, +0xc8) of the section (vka_tf_spv.c nvn2_layout)
+            uint32_t a, e; memcpy(&a, (const uint8_t *)sd[i].control + 0xc4, 4); memcpy(&e, (const uint8_t *)sd[i].control + 0xc8, 4);
+            size = a >= 0xcc && e > a && e <= 0x800 && e > NVN2_CAPTURE_SIZE ? (e + 3) & ~3u : NVN2_CAPTURE_SIZE;
+        }
         else if (ver == 1) nvn_ctl_lens(sd[i].control, &size, &ncode);
         off[i + 1] = off[i] + size;
     }
@@ -1659,6 +1662,14 @@ static void rec_draw_idx(NVNcommandBuffer *c, p_draw_idx d) {
 // hle_nvn.c, MIT: x1 = 0, x2 = workgroups in Mario Kart World). Indirect draw: arguments (groupCountX, Y, Z) read from ind by GPU. The 3D and multi-draw variants keep the unimplemented stub.
 NVN_NOPROTO(nvnCommandBufferDrawMeshTasks, void, NVNcommandBuffer *c, int first, int count) { rec_draw(c, (p_draw){NVN_PRIM_MESH, first, count, 1, 0, 0}); }
 NVN_NOPROTO(nvnCommandBufferDrawMeshTasksIndirect, void, NVNcommandBuffer *c, NVNbufferAddress ind) { rec_draw(c, (p_draw){NVN_PRIM_MESH, 0, 0, 1, 0, ind}); }
+// The 3D forms (VK_EXT_mesh_shader's shape; Unreal's RHIDispatchMeshShader(x, y, z) and its indirect form). FINAL FANTASY VII REBIRTH (build 12cca046) passes w1, w2, w3 =
+// x, y, z, and x1 = the argument buffer's GPU address for the indirect one. The mesh program gets one linear workgroup index and takes it modulo the first dimension's count,
+// which the driver gives it at c0 + 0x8e0, so the replay draws x * y * z workgroups in one dimension (after Swap2-Native 80d7f77, MIT)
+NVN_NOPROTO(nvnCommandBufferDrawMeshTasks3D, void, NVNcommandBuffer *c, int x, int y, int z) {
+    uint64_t n = x > 0 && y > 0 && z > 0 ? (uint64_t)x * (uint64_t)y * (uint64_t)z : 0;
+    rec_draw(c, (p_draw){NVN_PRIM_MESH, 0, n > INT32_MAX ? INT32_MAX : (int32_t)n, x > 0 && x < INT32_MAX - 2 ? x + 2 : 2, 0, 0});
+}
+NVN_NOPROTO(nvnCommandBufferDrawMeshTasks3DIndirect, void, NVNcommandBuffer *c, NVNbufferAddress ind) { rec_draw(c, (p_draw){NVN_PRIM_MESH, 0, 0, 2, 0, ind}); }
 #endif
 static void copy_view(view_t *dst, uint8_t *has, const NVNtextureView *v) { *has = v != NULL; if (v) *dst = *(const view_t *)v; }
 // Records with textures snapshot the texture objects (0x80 bytes each, after the record struct) and replay reads the snapshots: an NVN command no longer depends on the API object once recorded, and the game may finalize, free or reuse it before submitting.

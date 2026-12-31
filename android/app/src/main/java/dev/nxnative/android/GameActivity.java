@@ -933,6 +933,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         // (EVOLVED: 274 §4 — Console mode and Resolution scale come from GameDisplay.env for every game, Switch 1 included: Peanuts' ScreenMode / ResScale lines are not added)
         EldenSettings.env(this, id, env);
         WitcherSettings.env(this, id, env);
+        GameUpscaler.steady(id, env);
         if (prof != null) env.addAll(prof.resolutionEnv(Prefs.startWindow(this, id)));   // a Resolution preset's window, else Game resolution's (Prefs.startWindow, ResPresets)
         // 328: a guest Vulkan game (Hades): the host passes its Vulkan to the phone's driver only with DM_GUEST_VULKAN=<title ID> (vka_guest.c), as Peanuts' launcher did;
         // only for the profile's main build (PN_BUILD_ID, when known)
@@ -1210,7 +1211,16 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             // DEF-A A3: without Vulkan 1.3 the host cannot make its device (vka_dev.c:124/182) and the start ends in a crash (Poco F5: pc=0), so there is no
             // "Try anyway": the driver dialog of this game (import or pick one) and Check again instead
             boolean noVk13 = false;
-            for (Readiness.Check c : fails) noVk13 |= "vk.api".equals(c.fact) || "vk.instance".equals(c.fact) || "driver".equals(c.fact);
+            // The loader's own version (vk.instance) counts only without the driver's: Android 10's loader reports 1.1 over a 1.3 custom driver, which runs (issue 66)
+            boolean api13 = Readiness.vk13(f.get("vk.api"));
+            for (Readiness.Check c : fails) noVk13 |= "vk.api".equals(c.fact) || ("vk.instance".equals(c.fact) && !api13) || "driver".equals(c.fact);
+            // Mali / Legacy, Switch 1: no "Incompatible Vulkan" notice at any start. Their engine takes Vulkan 1.1 and 1.2. The log keeps the line.
+            // A driver that reports 1.0, or did not load, still gets the notice below: the engine makes no device on it (vka_dev.c) and the screen would stay black
+            if (noVk13 && oldVulkanStarts(id, f.get("vk.api"))) {
+                android.util.Log.i("nxnative", "[nxlaunch] [readiness] " + id + ": Vulkan " + f.get("vk.api") + " (loader " + f.get("vk.instance") + "), older than 1.3: started in the compatibility mode, without a notice");
+                start();
+                return;
+            }
             if (noVk13) { vk13Dialog(id, f, details(fails, warns, gpu), report); return; }
             // Cherry 332: no "Not ready for this game" notice at every start: the engines now run where it used to warn (Mali copy mode, Switch 1 without placed maps).
             // The check still runs: its line is in the log (readinessLine) and Settings › Readiness check has the details. Only a missing Vulkan 1.3 stops (above)
@@ -1220,22 +1230,15 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         }
     }
 
+    /** The builds and games that start on a driver older than Vulkan 1.3: the Mali and Legacy builds' Switch 1 engine has the compatibility paths */
+    private static boolean oldVulkanStarts(String id, String api) {
+        return !"standard".equals(BuildConfig.NX_FLAVOR) && id != null && id.startsWith("01") && api != null && !api.isEmpty() && Readiness.compare(api, "1.1") >= 0;
+    }
+
     /** DEF-A A3: the notice of a driver without Vulkan 1.3: Choose or import a driver (this game's driver page; the game ends here and is started again from
      *  the library once a driver is picked), Check again (this activity again, which probes the game's driver anew), Back. No Try anyway: the crash is certain */
     private void vk13Dialog(String id, Map<String, String> f, String details, String report) {
         String api = f.get("vk.api"); if (api == null || api.isEmpty()) api = "?";
-        // Cherry Native Mali / Legacy: their Switch 1 engines take Vulkan 1.1 and 1.2 (compatibility paths): an "Incompatible Vulkan" notice with Continue, not a stop.
-        // Switch 2 games (and the standard build) keep the notice below: their engine needs 1.3
-        if (!"standard".equals(BuildConfig.NX_FLAVOR) && id != null && id.startsWith("01") && !api.startsWith("1.0") && !"?".equals(api)) {
-            final String a = api;
-            new AlertDialog.Builder(this).setTitle(Tx.s(R.string.vk_old_title)).setCancelable(true).setOnCancelListener(x -> end())
-                    .setMessage(Tx.s(R.string.vk_old_compat, api))
-                    .setPositiveButton(Tx.s(R.string.vk_old_continue), (x, w) -> { android.util.Log.i("nxnative", "[nxlaunch] [readiness] " + id + ": Vulkan " + a + ": the player continued in the compatibility mode"); start(); })
-                    .setNeutralButton(Tx.s(R.string.def_a_pick_driver), (x, w) -> { dev.peanuts.ui.DriverActivity.openPlain(this, id, getIntent().getStringExtra("name")); end(); })
-                    .create().show();
-            android.util.Log.i("nxnative", "[nxlaunch] [readiness] " + id + ": Vulkan " + api + " (older than 1.3): the compatibility-mode notice, with Continue");
-            return;
-        }
         AlertDialog d = new AlertDialog.Builder(this).setTitle(Tx.s(R.string.game_not_ready_for_this_game)).setCancelable(true).setOnCancelListener(x -> end())   // 330: Back closes it
                 .setMessage(Tx.s(R.string.def_a_needs_vk13, api))
                 .setPositiveButton(Tx.s(R.string.def_a_pick_driver), (x, w) -> { dev.peanuts.ui.DriverActivity.openPlain(this, id, getIntent().getStringExtra("name")); end(); })

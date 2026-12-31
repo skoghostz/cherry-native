@@ -24,12 +24,18 @@ romfs_marker	End/Content/Paks/pakchunk22-Switch2.ucas
 zip_store	.mab:.pak:.ttf:.ucas:.utoc:.webm:.metallib
 
 # ---- Memory ----
-# 5 GiB guest block with a 4.375 GiB alias region; NPDM declares 80 MiB system resource and Ounce gives a 9 GiB pool
-mem_reserve	0x140000000
-mem_alias	0x118000000
+# The opening map reserves 40 GiB and more of the alias region: 64 GiB of it (Swap2-Native 80d7f77); NPDM declares 80 MiB system resource and Ounce gives a 9 GiB pool
+mem_reserve	0x1028000000
+mem_alias	0x1000000000
 mem_stack	0x10000000
 app_pool	0x240000000
 sys_resource	0x5000000
+core_mask	0x3f
+ideal_core	0
+
+# ---- Video ----
+# NintendoSDK_movie registers its four buffers, acquires them at once and takes a signalled handle with no picture for a decoder error: no movie showed (Swap2-Native 80d7f77)
+codec_register_fill	1
 
 # ---- Graphics ----
 depth_mode	zero

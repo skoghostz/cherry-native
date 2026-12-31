@@ -498,6 +498,7 @@ HLE_FORCE("_ZN2nn4diag6detail7PutImplERKNS0_11LogMetaDataEPKcm", "game log → h
 static void diag_abort(uint32_t res, void *lr) {
     module_t *m = module_of(lr);
     LOG("game called nn::diag abort: Result %#x, call site %s+%#llx", res, m ? m->name : "?", m ? (unsigned long long)((uint8_t *)lr - m->base) : (unsigned long long)(uintptr_t)lr);
+    { extern __attribute__((weak)) void dm_fs_not_found_log(void); if (dm_fs_not_found_log) dm_fs_not_found_log(); }   // hle_fs.c
     dm_backtrace((uint64_t)__builtin_frame_address(1));
     die("game aborted");
 }

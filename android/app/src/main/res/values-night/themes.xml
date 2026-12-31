@@ -4,7 +4,7 @@
     <style name="Theme.Banana.Dialog" parent="android:Theme.Material.Dialog.Alert">
         <item name="android:colorAccent">@color/bn_accent</item>
         <item name="android:colorControlActivated">@color/bn_accent</item>
-        <item name="android:colorBackground">@color/bn_card</item>
+        <item name="android:colorBackground">@color/cherry_dialog_bg</item>
         <item name="android:textColorPrimary">@color/bn_text</item>
         <item name="android:textColorSecondary">@color/bn_text_2</item>
         <item name="android:windowBackground">@drawable/bn_dialog_bg</item>

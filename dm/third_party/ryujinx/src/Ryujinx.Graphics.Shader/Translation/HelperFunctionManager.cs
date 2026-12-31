@@ -402,7 +402,12 @@ namespace Ryujinx.Graphics.Shader.Translation
 
             context.Copy(Argument(3), valid);
 
-            Operand result = context.Shuffle(value, GenerateSubgroupShuffleIndex(context, srcThreadId, subgroupSize));
+            // nxnative: in a host subgroup wider than the warp, lane (lane & ~31) | (lane31 ^ index) is lane ^ (index & 31) wherever the result is valid (an index of 32 or
+            // more gives a source past the clamp: not valid, the lane's own value), so the shuffle is a ShuffleXor with the same mask in every lane, one native
+            // shuffle; the generic shuffle by a per-lane index is a loop of up to 32 passes on Mesa's ir3 (Adreno)
+            Operand result = subgroupSize > 32
+                ? context.ShuffleXor(value, context.BitwiseAnd(index, Const(0x1f)))
+                : context.Shuffle(value, GenerateSubgroupShuffleIndex(context, srcThreadId, subgroupSize));
 
             context.Return(context.ConditionalSelect(valid, result, value));
 

@@ -25,6 +25,9 @@ static inline uint64_t vka_direct_handle(uint32_t local, uint32_t recorded) {
     return ((uint64_t)local << 32) | recorded;
 }
 
+// c0 + 0x8e0 of an NVN2 mesh stage: the workgroup count of the first dimension of a 3D mesh draw. A mesh program built for the 3D forms takes its linear workgroup index modulo
+// this word for its workgroup ID's first component (FINAL FANTASY VII REBIRTH: 2,986 of its 3,414 mesh programs). A host offset: the translator reads c0 as it is
+#define VKA_C0_MESH_GROUPS_X 0x8e0
 typedef struct { uint64_t addr, size; } vka_range;
 // What the draw path keeps of the NVN bindings, by NVN stage (the stage field of the bind records, as hle_nvn.c records them)
 typedef struct {
@@ -32,9 +35,10 @@ typedef struct {
     uint64_t tex[VKA_NSTAGE][VKA_NTEX], samp[VKA_NSTAGE][128], img[VKA_NSTAGE][32];   // direct handles (vka_direct_handle)
     nvn_push push;   // NVN2 pushed constants: graphics, compute
     int tex_base, samp_base;           // the bound pools' bases, for handles read from memory at replay (nvn_mtl.m ubo_tex_id)
+    uint32_t mesh_x;                   // an NVN2 3D mesh draw's first-dimension workgroup count (the mesh stage's c0 + VKA_C0_MESH_GROUPS_X); 0 for every other draw
     uint32_t base_instance;            // the draw's base instance (c0 + DMSH_C0_BASE_INSTANCE)
     uint32_t dispatch[3];              // the dispatch's group counts (c0 + DMSH_C0_DISPATCH, and with nvn2 also c0 + DMSH_C0_DISPATCH_NVN2)
-    uint32_t nvn2;                     // a Switch 2 game (NVN2): its compute reads the group counts at c0 + DMSH_C0_DISPATCH_NVN2. Set by the replay (vka_nvn2), not here: this file stays host-free
+    uint32_t nvn2;                     // a Switch 2 game (NVN2): its compute reads the group counts at c0 + DMSH_C0_DISPATCH_NVN2, its pixel shaders a sample table signed from the pixel centre. Set by the replay (vka_nvn2), not here: this file stays host-free
     uint32_t samples;                  // the pass's sample count (the pixel stage's sample table)
 } vka_bstate;
 
@@ -59,6 +63,7 @@ typedef struct {
     uint8_t what, desc, flags, dim;    // VKA_R_*, VkDescriptorType, DMSH_VK_BF_*, DMSH_VK_DIM_*
     uint16_t binding, elem;            // set 0 binding and array element
     int16_t bank;                      // VKA_R_DRV
+    uint8_t kind;                      // the binding's DMSH_VK_KIND_*
     int32_t tid, sid;
     uint64_t addr, size;
 } vka_res;

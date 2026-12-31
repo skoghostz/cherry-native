@@ -199,6 +199,11 @@ typedef struct { float factor, units, clamp; } p_poly_offset;
 // p_draw.prim of an NVN2 nvnCommandBufferDrawMeshTasks (first, count: task workgroups, or mesh workgroups for a program without a task shader): outside NVN's primitives.
 // Recorded on Android only, where the Vulkan replay draws it through a mesh pipeline (vka_draw.c); the Mac host keeps the unimplemented stub (after switch2mac, MIT)
 #define NVN_PRIM_MESH 0x100
+// p_draw.instances of a mesh draw: 0 and 1 for the plain forms, the 3D forms (nvnCommandBufferDrawMeshTasks3D / 3DIndirect; after Swap2-Native 80d7f77, MIT) carry the first
+// dimension's workgroup count + 2 there (a direct one: count = x * y * z), or 2 for an indirect one, whose ind is the GPU's {x, y, z} record (12 bytes). The mesh program
+// divides its workgroup index by that count (vka_bind.h VKA_C0_MESH_GROUPS_X)
+static inline int nvn_mesh_3d(int32_t instances) { return instances >= 2; }
+static inline uint32_t nvn_mesh_3d_x(int32_t instances) { return (uint32_t)instances - 2u; }
 typedef struct { int32_t prim, first, count, instances, base_instance; uint64_t ind; uint64_t mdi_cnt; int32_t mdi_i; uint16_t mdi_n, mdi_stride; } p_draw;   // instances 0 counts as 1; ind != 0: DrawArraysIndirect, the arguments are read by the GPU from that address; mdi_cnt != 0: draw mdi_i of an indirect-count multi-draw of mdi_n draws mdi_stride bytes apart (drawn only while mdi_i < the u32 at mdi_cnt; mdi_stride 0: not representable)
 typedef struct { int32_t prim, itype, count, base_vertex, base_instance, instances; uint64_t ibuf, ind; uint64_t mdi_cnt; int32_t mdi_i; uint16_t mdi_n, mdi_stride; } p_draw_idx;   // ind != 0: DrawElementsIndirect, {count, instances, first index, base vertex, base instance} read by the GPU from that address; mdi_cnt: as in p_draw
 // A draw record stops before ind unless it is an indirect draw or a multi-draw (hle_nvn.c rec_draw); read it with draw_rec / draw_idx_rec, which give the missing fields as 0.
@@ -305,7 +310,8 @@ int nvn_tex_mirror_t2t(const tex_t *s, unsigned sl, unsigned ss, const NVNcopyRe
 int prog_key(const prog_t *p, unsigned stage, uint8_t key[8]);
 int nvn_prog_key_ready(const prog_t *p, unsigned stage, uint8_t key[8]);   // the stage's key when nvnProgramSetShaders computed it; 0 = not yet (prog_key would compute it)
 unsigned nvn_prog_keys_ready(const prog_t *p, uint8_t key[6][8]);   // all of them at once: bit i set = stage i's key, as nvn_prog_key_ready gives it
-enum { NVN2_CAPTURE_SIZE = 0xd8 };  // includes the stage and compute layout, past the 0x48-byte key prefix
+enum { NVN2_CAPTURE_SIZE = 0xd8 };  // includes the stage and compute layout, past the 0x48-byte key prefix; a stage with transform feedback keeps its table too, so it is longer
+static inline int nvn_ctl_is_nvn2(const uint8_t *c, uint32_t size) { return c && size >= NVN2_CAPTURE_SIZE && c[4] == 0xc9 && !(c[5] | c[6] | c[7]); }   // a snapshot nvn_prog_ctl returned
 const uint8_t *nvn_prog_ctl(const prog_t *p, unsigned stage, uint32_t *size);   // owned until the next SetShaders or Finalize. NULL and size 0 for an uncaptured stage
 void nvn_ctl_lens(const void *control, uint32_t *nctl, uint32_t *ncode);   // a control section's bytes in the shader key and its code area's length (NVN or NVN2), hle_nvn.c
 void mtl_reg_samp(int id, const samp_par *p);

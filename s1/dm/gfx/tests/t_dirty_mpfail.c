@@ -24,14 +24,18 @@ static int g_fail;
     if (want_ != got_) g_fail++; \
 } while (0)
 
-// 0 = pass through; 1 = fail calls asking for that protection with no effect; 2 = change the first page, then fail
+// 0 = pass through; 1 = fail calls asking for that protection with no effect; 2 = change the first page, then fail; 3 = fail calls over more than one page
 static int g_mode, g_mode_prot;
+// While g_watch is set, every call that makes pages writable looks at the texture the moment they are: another thread can store there from then on without a fault of its own
+static uint8_t *g_watch; static size_t g_watch_len; static uint64_t g_watch_since, g_watch_mid; static int g_watch_calls, g_watch_seen;
 int t_mprotect(void *a, size_t n, int prot) {
-    if (g_mode && prot == g_mode_prot) {
+    if (g_mode && prot == g_mode_prot && (g_mode != 3 || n > (size_t)getpagesize())) {
         if (g_mode == 2 && n > (size_t)getpagesize()) mprotect(a, (size_t)getpagesize(), prot);
         errno = ENOMEM; return -1;
     }
-    return mprotect(a, n, prot);
+    int e = mprotect(a, n, prot);
+    if (!e && g_watch && (prot & PROT_WRITE)) { g_watch_calls++; g_watch_seen += nvn_dirty_since(g_watch, g_watch_len, g_watch_since); g_watch_mid = nvn_dirty_now(); }
+    return e;
 }
 static int g_pipe[2];
 static int writable(uint8_t *p) {   // a read() into the page: the kernel answers EFAULT for a read-only page (no signal, so no fault-handler loop)
@@ -100,6 +104,24 @@ int main(void) {
     EXPECT("4 retried unprotection: page writable", 1, writable(m + pg));
     EXPECT("4 retried unprotection: protected pages drops to 3", 3, r ? (long long)count_state(m, len, PG_PROT) : -1);   // PEANUTS: #729
     EXPECT("4 ... and counted as written", 1, nvn_dirty_since(m, len, s));
+
+    // 6. A page counts as written from before it is writable (another thread's store right after the mprotect must not find it clean), and a stamp taken in between is older than
+    // the release (a store after that stamp does not fault). Through a fault, a host write over one page, over a run, and over a run whose mprotect fails halfway
+    for (int way = 0; way < 4; way++) {
+        static const char *const names[] = {"fault", "host write, one page", "host write, a run", "a run released page by page"};
+        nvn_dirty_protect(m, len); nvn_dirty_protect(m, len);
+        g_watch_since = nvn_dirty_now(); char t[96];
+        snprintf(t, sizeof t, "6 %s: clean before", names[way]); EXPECT(t, 0, nvn_dirty_since(m, len, g_watch_since));
+        g_watch_calls = g_watch_seen = 0; g_watch_mid = 0; g_watch = m; g_watch_len = len;
+        if (way == 0) m[pg + 8] = (uint8_t)(way + 4);
+        else if (way == 1) prep_write(m + pg, 16);
+        else if (way == 2) prep_write(m, len);
+        else { g_mode = 3; g_mode_prot = PROT_READ | PROT_WRITE; prep_write(m, len); g_mode = 0; }
+        g_watch = NULL;
+        snprintf(t, sizeof t, "6 %s: released", names[way]); EXPECT(t, 1, g_watch_calls > 0);
+        snprintf(t, sizeof t, "6 %s: written as soon as writable", names[way]); EXPECT(t, g_watch_calls, g_watch_seen);
+        snprintf(t, sizeof t, "6 %s: written since a stamp in between", names[way]); EXPECT(t, 1, nvn_dirty_since(m, len, g_watch_mid));
+    }
 
     printf("t_dirty_mpfail: %s\n", g_fail ? "FAILED" : "all passed");
     return g_fail != 0;

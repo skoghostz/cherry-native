@@ -5,7 +5,4 @@
     <string name="def_a_pick_driver">Escolher ou importar driver</string>
     <string name="def_a_check_again">Verificar de novo</string>
     <string name="def_a_needs_vk13">O driver de GPU deste aparelho é Vulkan %1$s. O jogo precisa de Vulkan 1.3: com este driver ele fecharia com erro. Um driver customizado (Turnip para Adreno, PanVK para Mali) pode dar Vulkan 1.3.</string>
-    <string name="vk_old_title">Vulkan incompatível</string>
-    <string name="vk_old_compat">O driver de GPU deste aparelho é Vulkan %1$s, mais antigo que o 1.3 para o qual os jogos são feitos. Esta versão consegue rodar jogos de Switch 1 nele em modo de compatibilidade: podem aparecer bugs gráficos ou o jogo pode fechar. Um driver customizado (Turnip, em Adreno) pode dar Vulkan 1.3.</string>
-    <string name="vk_old_continue">Prosseguir</string>
 </resources>

@@ -96,8 +96,22 @@ static void ubwc_hint(void) {
     setenv("FD_DEV_FEATURES", v >= 700 ? "enable_tp_ubwc_flag_hint=1" : "enable_tp_ubwc_flag_hint=0", 0);
     snprintf(g_ubwc_note, sizeof g_ubwc_note, "Turnip on an Adreno 740 (%s), system driver V@%04d: FD_DEV_FEATURES=%s (DM_VK_TU_UBWC_HINT)", m, v, getenv("FD_DEV_FEATURES"));
 }
-void vka_driver_notes(void) { if (g_ubwc_note[0]) { VLOGQ(dev, "%s", g_ubwc_note); g_ubwc_note[0] = 0; } }   // at device creation, once the log is open
+static char g_tenv_note[200];
+void vka_driver_notes(void) { if (g_tenv_note[0]) { VLOGQ(dev, "%s", g_tenv_note); g_tenv_note[0] = 0; } if (g_ubwc_note[0]) { VLOGQ(dev, "%s", g_ubwc_note); g_ubwc_note[0] = 0; } }   // at device creation, once the log is open
 
+// The game profile's turnip_env: Mesa's own variables for this game, set before the driver reads them at its first device (the readiness check opens the driver here too). A name
+// the environment sets keeps its value; TU_DEBUG=fp16 alone is the launcher's Fast FP16 switch, so the game's flags join it. Any custom driver: only Mesa reads them
+static char g_tenv_note[200];
+static void turnip_env(void) {
+    char w[256]; snprintf(w, sizeof w, "%s", DM_GAME_TURNIP_ENV); size_t o = 0;
+    for (char *sv, *t = strtok_r(w, " ", &sv); t; t = strtok_r(NULL, " ", &sv)) {
+        char *eq = strchr(t, '='), both[128]; if (!eq) continue;
+        *eq = 0; const char *was = getenv(t);
+        if (!was) setenv(t, eq + 1, 0);
+        else if (!strcmp(t, "TU_DEBUG") && !strcmp(was, "fp16")) { snprintf(both, sizeof both, "fp16,%s", eq + 1); setenv(t, both, 1); was = NULL; }
+        if (o < sizeof g_tenv_note) o += (size_t)snprintf(g_tenv_note + o, sizeof g_tenv_note - o, "%s%s=%s%s", o ? ", " : "custom driver, the game profile's turnip_env: ", t, getenv(t), was ? " (the environment's, kept)" : "");
+    }
+}
 static void *driver_open(void) {
     const char *drv = getenv("DM_VK_DRIVER");
     if (!drv || !*drv || !strcmp(drv, "system")) return NULL;
@@ -122,6 +136,7 @@ static void *driver_open(void) {
         snprintf(hook, sizeof hook, "%.*s/", (int)(sl - di.dli_fname), di.dli_fname);
     }
     if (!strncmp(name, "vulkan.ad0", 10)) ubwc_hint();   // Turnip (Mesa's Adreno driver): before the driver reads FD_DEV_FEATURES at its first device
+    turnip_env();
     void *at = dlopen("libnxadreno.so", RTLD_NOW | RTLD_LOCAL);
     open_libvulkan_fn open_vk = at ? (open_libvulkan_fn)dlsym(at, "adrenotools_open_libvulkan") : NULL;
     if (!open_vk) { VRED("DM_VK_DRIVER: libnxadreno.so not loaded (%s): the system driver is used", dlerror()); return NULL; }

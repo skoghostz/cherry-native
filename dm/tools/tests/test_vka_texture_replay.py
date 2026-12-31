@@ -774,6 +774,9 @@ static vka_img *live, *second;
 #define compressed(f) 0
 #define img_pool_dead(o) 0
 #define same_shape(o,t,f,learn) ((o)->mem == (t)->mem)
+#define same_place(o,t) 0
+#define same_texels(o,f) 0
+#define img_relist(o,v,cb,mine) 0
 #define sparse_gpu(t,f) 0
 #define vksm_get(...) 0
 #define park_cpu_wrote(o,t) dirty

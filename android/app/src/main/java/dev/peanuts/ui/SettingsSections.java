@@ -69,10 +69,18 @@ public final class SettingsSections {
     private static Row app(String res, String title, String icon, String... keys) { return r(Console.APP, res, title, icon, keys); }
     private static Group g(String res, String label, Row... rows) { return new Group(res, label, rows); }
 
-    // ---- Switch 1 (gear "1"): Peanuts 0.1.10's Library, Console and Graphics; only 0100… games, only the Switch 1 engine (settings_s1) ----
+    // ---- Switch 1 (gear "1"): Peanuts 0.1.10's Library, Console and Graphics, Graphics first as on the Switch 2 panel (issue 36); only 0100… games, only the Switch 1 engine (settings_s1) ----
     private static List<Section> s1Panel(BiFunction<String, String, String> t) {
         Console c = Console.S1;
         return list(
+                sec(t, c, "s1_graphics", "defb_sec_graphics", "Graphics", "driver", "defb_line_s1_graphics", "Every Switch 1 game's defaults. A game's own settings come first.",
+                        g("defb_grp_driver", "Driver", s1("defb_s1_import_driver", "Switch 1: Import a GPU driver", "driver")),
+                        g("defb_grp_picture", "Picture", s1("defb_s1_mode", "Switch 1: Mode", "game", "s1_op_mode"), s1("defb_s1_resolution", "Switch 1: Resolution", "search", "s1_res_factor"),
+                                s1("defb_s1_upscaler", "Switch 1: Upscaler", "search", "s1_upscaler"), s1("defb_s1_vrs", "Switch 1: VRS", "gauge", "s1_vrs_rate"),
+                                // 296: the 0.1.11 Graphics rows (the Switch 1 engine's)
+                                s1("ui_console_mode", "Console mode", "docked"), s1("ui_resolution_scale", "Resolution scale", "scale"),
+                                s1("ui296_crt_filter", "CRT filter", "crt"), s1("ui296_crt_filter_bottom", "CRT filter on the bottom screen", "crt"),
+                                s1("ui_smooth_experience", "Smooth Experience", "peanut"))),
                 sec(t, c, "s1_library", "defb_sec_library", "Library", "library", "defb_line_s1_library", "Where the app finds your Switch 1 games, the space they take and the time you played.",
                         g("defb_grp_folders", "Folders", s1("pn_game_folder", "Game folder", "folder"), s1("pn_update_folder", "Update folder", "update"), s1("pn_dlc_folder", "DLC folder", "dlc"),
                                 s1("pn_build_folders", "Build folders", "build"), s1("pn_rescan", "Rescan", "search"),
@@ -86,15 +94,7 @@ public final class SettingsSections {
                         g("defb_grp_play_time", "Play time", s1("pn_played", "Played", "clock"))),
                 sec(t, c, "s1_console", "defb_sec_console", "Console", "console", "defb_line_s1_console", "What Switch 1 games find on a console of their own: its keys and its firmware.",
                         g("defb_grp_keys_firmware", "Keys and firmware", s1("pn_keys", "Keys", "key"), s1("pn_firmware", "Firmware", "driver"),
-                                s1("defb_s1_import", "Switch 1 import", "download"))),
-                sec(t, c, "s1_graphics", "defb_sec_graphics", "Graphics", "driver", "defb_line_s1_graphics", "Every Switch 1 game's defaults. A game's own settings come first.",
-                        g("defb_grp_driver", "Driver", s1("defb_s1_import_driver", "Switch 1: Import a GPU driver", "driver")),
-                        g("defb_grp_picture", "Picture", s1("defb_s1_mode", "Switch 1: Mode", "game", "s1_op_mode"), s1("defb_s1_resolution", "Switch 1: Resolution", "search", "s1_res_factor"),
-                                s1("defb_s1_upscaler", "Switch 1: Upscaler", "search", "s1_upscaler"), s1("defb_s1_vrs", "Switch 1: VRS", "gauge", "s1_vrs_rate"),
-                                // 296: the 0.1.11 Graphics rows (the Switch 1 engine's)
-                                s1("ui_console_mode", "Console mode", "docked"), s1("ui_resolution_scale", "Resolution scale", "scale"),
-                                s1("ui296_crt_filter", "CRT filter", "crt"), s1("ui296_crt_filter_bottom", "CRT filter on the bottom screen", "crt"),
-                                s1("ui_smooth_experience", "Smooth Experience", "peanut"))));
+                                s1("defb_s1_import", "Switch 1 import", "download"))));
     }
 
     // ---- Switch 2 (gear "2"): Banana's global settings and ours; only 0400… games, only the Switch 2 engine (settings_s2) ----

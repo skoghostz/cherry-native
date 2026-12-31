@@ -690,8 +690,16 @@ static int set_guest_name(const char *hp, const char *path) {
     if (!plat_removexattr(hp, FS_GUEST_NAME) || errno == PLAT_ENOATTR) return 0;
     return -1;
 }
+// The last paths the game asked for and did not find, named when it aborts (hle_sdk16.c): Nintendo Switch Sports Resort stops with Result 0x202 at a call site that does not say which
+static char g_nf[4][320]; static unsigned g_nnf; static pthread_mutex_t g_nfmu = PTHREAD_MUTEX_INITIALIZER;
+static void nf_note(const char *op, const char *path) { pthread_mutex_lock(&g_nfmu); snprintf(g_nf[g_nnf++ & 3], sizeof g_nf[0], "%s %s", op, path); pthread_mutex_unlock(&g_nfmu); }
+void dm_fs_not_found_log(void) {
+    if (pthread_mutex_trylock(&g_nfmu)) return;
+    for (unsigned i = g_nnf > 4 ? g_nnf - 4 : 0; i < g_nnf; i++) LOG("fs: not found before the abort (%u of %u): %s", i + 1, g_nnf, g_nf[i & 3]);
+    pthread_mutex_unlock(&g_nfmu);
+}
 static Result err_res(const char *op, const char *path) {
-    if (errno == ENOENT || errno == ENOTDIR) { if (g_flag.fs) LOG("fs %s not found: %s", op, path); return RES_PATH_NOT_FOUND; }   // Logged under DM_FS=1 (the game often probes with "not found", not logged by default)
+    if (errno == ENOENT || errno == ENOTDIR) { nf_note(op, path); if (g_flag.fs) LOG("fs %s not found: %s", op, path); return RES_PATH_NOT_FOUND; }   // Logged under DM_FS=1 (the game often probes with "not found", not logged by default)
     if (errno == EEXIST) return RES_PATH_EXISTS;
     LOG("fs %s %s failed errno=%d", op, path, errno); return RES_FAIL;
 }

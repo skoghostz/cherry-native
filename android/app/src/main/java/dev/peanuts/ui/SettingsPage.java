@@ -652,7 +652,7 @@ public final class SettingsPage {
         side.addView(col, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         FrameLayout.LayoutParams sp = new FrameLayout.LayoutParams(PUi.dp(a, SIDEBAR_DP), ViewGroup.LayoutParams.MATCH_PARENT);
         frame.addView(side, at + 1, sp);
-        scroll.setOnApplyWindowInsetsListener((v, in) -> {   // Ui.page's gutter and width, the sidebar in its left part
+        View.OnApplyWindowInsetsListener place = (v, in) -> {   // Ui.page's gutter and width, the sidebar in its left part
             Insets i = dev.nxnative.android.Compat.barsCutout(in);
             int w = a.getResources().getDisplayMetrics().widthPixels;
             int gutter = PUi.dp(a, a.getResources().getConfiguration().screenWidthDp < 360 ? 16 : 20);
@@ -662,7 +662,13 @@ public final class SettingsPage {
             if (sp.leftMargin != edge + i.left) { sp.leftMargin = edge + i.left; side.setLayoutParams(sp); }
             if (scrim != null && scrim.getLayoutParams() != null && scrim.getLayoutParams().height != i.top) { scrim.getLayoutParams().height = i.top; scrim.requestLayout(); }
             return in;
-        });
+        };
+        scroll.setOnApplyWindowInsetsListener(place);
+        // At once, with the window's insets where they are known: a page made again (another theme) can wait for the next insets, and until then the sidebar lay over the rows
+        android.view.WindowInsets now = frame.getRootWindowInsets();
+        if (now == null) now = a.getWindow().getDecorView().getRootWindowInsets();
+        if (now == null) now = new android.view.WindowInsets.Builder().build();
+        place.onApplyWindowInsets(scroll, now);
         frame.requestApplyInsets();
     }
 

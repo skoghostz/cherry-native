@@ -25,7 +25,8 @@ static void vka_fd_destroy(vka_fns *f, VkDevice dev, vka_fd_memory *m) {
 }
 
 static VkResult vka_fd_create(vka_fns *f, VkPhysicalDevice pd, VkDevice dev, const VkPhysicalDeviceMemoryProperties *mp,
-                              VkDeviceSize n, int bda, uint32_t sparse_types, vka_fd_memory *out) {
+                              VkDeviceSize n, int bda, uint32_t sparse_types, uint32_t want, vka_fd_memory *out) {
+    // want: the memory type to take when an exported buffer can live in it (UINT32_MAX: the choice below, cached memory first)
     // sparse_types: the memory types sparse buffers take (0: no windows over virtual pools). With them the memory is dedicated to its buffer only where the driver asks for it:
     // a sparse buffer may not be bound to dedicated memory (vka_mem.c vka_vwin_run)
     *out = (vka_fd_memory){.fd = -1};
@@ -43,6 +44,7 @@ static VkResult vka_fd_create(vka_fns *f, VkPhysicalDevice pd, VkDevice dev, con
     for (uint32_t i = 0; i < mp->memoryTypeCount; i++) if ((mr.memoryTypeBits & (1u << i)) && (mp->memoryTypes[i].propertyFlags & hv) == hv) {
         if (type == UINT32_MAX || (mp->memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT)) type = i;
     }
+    if (want < mp->memoryTypeCount && (mr.memoryTypeBits >> want & 1) && (mp->memoryTypes[want].propertyFlags & hv) == hv) type = want;
     if (type == UINT32_MAX) { r = VK_ERROR_FEATURE_NOT_PRESENT; goto fail; }
     out->type = type; out->dedicated = ded_on;
     VkMemoryAllocateFlagsInfo af = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO, .flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT};
@@ -61,7 +63,7 @@ fail:
 static int vka_fd_enabled(void) { const char *e = getenv("DM_VK_FD_ALIAS"); return !e || strcmp(e, "0"); }
 
 static int vka_fd_probe(vka_fns *f, VkPhysicalDevice pd, VkDevice dev, const VkPhysicalDeviceMemoryProperties *mp, int bda, uint32_t sparse_types, char *why, size_t whyn) {
-    const size_t n = 65536; vka_fd_memory m; VkResult r = vka_fd_create(f, pd, dev, mp, n, bda, sparse_types, &m);
+    const size_t n = 65536; vka_fd_memory m; VkResult r = vka_fd_create(f, pd, dev, mp, n, bda, sparse_types, UINT32_MAX, &m);
     if (r) { snprintf(why, whyn, "export allocation failed (%d)", r); return 0; }
     void *at = mmap(NULL, n, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0); int ok = 0;
     if (at != MAP_FAILED) {

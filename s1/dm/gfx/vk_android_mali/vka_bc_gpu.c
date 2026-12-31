@@ -81,7 +81,7 @@ VkFormat vka_bc_gpu_dst_vkfmt(int nf) {
 
 int vka_bc_gpu_supported(int nf) {
     int p = -1;
-    if (!V.dev || !V.pd || !V.push_desc || !vk.vkCmdPushDescriptorSetKHR) return 0;
+    if (!V.dev || !V.pd) return 0;
     if (nvn_to_vk_bcn(nf, &p) == VK_FORMAT_UNDEFINED) return 0;
     if (V.props.limits.maxComputeWorkGroupCount[0] < 1 || V.props.limits.maxComputeWorkGroupCount[1] < 1) return 0;
     VkFormat dst = vka_bc_gpu_dst_vkfmt(nf);
@@ -107,6 +107,8 @@ static VkPipeline make_comp_pipe(const uint32_t *spv, size_t spv_bytes) {
     return r ? VK_NULL_HANDLE : pipe;
 }
 
+static int g_bc_push;   // the pipelines' set is a push set (under g_bc_gpu_mu until made)
+VkDescriptorSet vka_desc_set_sub(VkDescriptorSetLayout l);   // vka_draw.c
 int vka_bc_gpu_init(void) {
     pthread_mutex_lock(&g_bc_gpu_mu);
     if (g_bc_gpu_inited != 0) {
@@ -114,7 +116,10 @@ int vka_bc_gpu_init(void) {
         pthread_mutex_unlock(&g_bc_gpu_mu);
         return ok;
     }
-    if (!V.dev || !V.push_desc || !vk.vkCmdPushDescriptorSetKHR) {
+    // Without push descriptors (Huawei's Maleoon, Cherry issue #54) each dispatch takes a set from the submission's pools: a BCn texture the game draws into has no other
+    // decoder (vka_draw.c bcrt_flush), and its blocks never reached the texture there
+    g_bc_push = V.push_desc && vk.vkCmdPushDescriptorSetKHR;
+    if (!V.dev) {
         g_bc_gpu_inited = -1;
         pthread_mutex_unlock(&g_bc_gpu_mu);
         return 0;
@@ -125,7 +130,7 @@ int vka_bc_gpu_init(void) {
     };
     VkDescriptorSetLayoutCreateInfo dli = {
         VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-        .flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR,
+        .flags = g_bc_push ? VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR : 0,
         .bindingCount = 2,
         .pBindings = b,
     };
@@ -192,8 +197,16 @@ int vka_bc_gpu_dispatch(VkCommandBuffer cb, int nvn_format,
         .offsetX = 0,
         .offsetY = 0,
     };
+    VkDescriptorSet set = VK_NULL_HANDLE;
+    if (!g_bc_push) {
+        if (!(set = vka_desc_set_sub(g_bc_dsl))) return 0;
+        wr[0].dstSet = wr[1].dstSet = set;
+        vk.vkUpdateDescriptorSets(V.dev, 2, wr, 0, NULL);
+    }
     vk.vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_bc_pipe[pipe_idx]);
-    vk.vkCmdPushDescriptorSetKHR(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_bc_lay, 0, 2, wr);
+    if (g_bc_push) vk.vkCmdPushDescriptorSetKHR(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_bc_lay, 0, 2, wr);
+    else vk.vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_bc_lay, 0, 1, &set, 0, NULL);
+    vka_dyn_push_lost(cb);   // 3DECKER-NX
     vk.vkCmdPushConstants(cb, g_bc_lay, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
     vk.vkCmdDispatch(cb, (width + 7u) / 8u, (height + 7u) / 8u, depth);
 

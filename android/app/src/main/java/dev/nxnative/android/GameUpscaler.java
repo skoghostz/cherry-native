@@ -49,7 +49,7 @@ final class GameUpscaler {
     static float sharp(Context c) { return Prefs.of(c).getFloat("ndsr_sharp", 0.25f); }   // AMD's default
     static void sharpDefault(Context c, float s) { Prefs.of(c).edit().putFloat("ndsr_sharp", s).commit(); }
     static boolean ownSharp(Context c, String titleId) { return Prefs.of(c).contains(Prefs.gameKey("ndsr_sharp", titleId)); }
-    static float sharp(Context c, String titleId) { return Prefs.of(c).getFloat(Prefs.gameKey("ndsr_sharp", titleId), sharp(c)); }
+    static float sharp(Context c, String titleId) { return presentSharp(Prefs.of(c), titleId); }
     static void sharp(Context c, String titleId, Float s) {
         if (s == null) Prefs.of(c).edit().remove(Prefs.gameKey("ndsr_sharp", titleId)).commit(); else Prefs.of(c).edit().putFloat(Prefs.gameKey("ndsr_sharp", titleId), s).commit();
         push(c, titleId);
@@ -68,8 +68,16 @@ final class GameUpscaler {
     static boolean ownDlssSharp(Context c, String titleId) { return Prefs.of(c).contains(Prefs.gameKey("dlss_sharp", titleId)); }
     /** The index into DlssTune.SHARPS */
     static int dlssSharp(Context c, String titleId) { return DlssTune.clamp(Prefs.of(c).getInt(Prefs.gameKey("dlss_sharp", titleId), dlssSharpDefault(titleId)), DlssTune.SHARPS.length, dlssSharpDefault(titleId)); }
-    /** The sharpness of a game without its own: none for The Witcher 3, whose thin plants shimmer more with it when the camera turns */
-    static int dlssSharpDefault(String titleId) { return WitcherSettings.on(titleId) ? 0 : DlssTune.SHARP_DEFAULT; }
+    static final String RE4 = "0400569027BF4000";
+    static boolean re4(String titleId) { return RE4.equalsIgnoreCase(titleId); }
+    /** The sharpness of a game without its own: none for The Witcher 3 and Resident Evil 4, whose thin plants and hair shimmer more with it when the camera turns */
+    static int dlssSharpDefault(String titleId) { return WitcherSettings.on(titleId) || re4(titleId) ? 0 : DlssTune.SHARP_DEFAULT; }
+    /** The present's FSR sharpness of a game without its own: Resident Evil 4 takes none from the app's setting, its 360-line scene is mostly noise to a sharpener */
+    static float presentSharp(android.content.SharedPreferences sp, String titleId) {
+        return sp.getFloat(Prefs.gameKey("ndsr_sharp", titleId), re4(titleId) ? -1f : sp.getFloat("ndsr_sharp", 0.25f));
+    }
+    /** FSR 3.1 on thin moving plants (Resident Evil 4's forest): the values measured on The Witcher 3 (WitcherSettings), more of the history kept */
+    static void steady(String titleId, List<String> env) { if (re4(titleId)) { env.add("DM_VK_FSR3_DISOCC=0.25"); env.add("DM_VK_FSR3_VELOCITY=0"); } }
     static void dlssSharp(Context c, String titleId, Integer v) {
         if (v == null) Prefs.of(c).edit().remove(Prefs.gameKey("dlss_sharp", titleId)).commit(); else Prefs.of(c).edit().putInt(Prefs.gameKey("dlss_sharp", titleId), v).commit();
         push(c, titleId);

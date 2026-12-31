@@ -108,6 +108,9 @@ int main(void) {
               "every prewarm thread done, or none started: the game goes on (never a wait on work that is not running)");
         CHECK(vkpg_hold(1, 4, 1, 89 * s, 90, 0, 0) == VKPG_HOLD_ON && vkpg_hold(1, 4, 1, 90 * s, 90, 0, 0) == VKPG_HOLD_LIMIT, "a limit set: the game goes on when it passes");
         CHECK(vkpg_hold(1, 4, 1, s, 0, 1, 0) == VKPG_HOLD_STALLED, "the threads wait for memory maps that do not come back: the game goes on");
+        vkpg_idle w = {0};   // nothing checked for a while (Cherry issue #67)
+        CHECK(vkpg_idle_s(&w, 0, 0, 5 * s) == 0 && vkpg_idle_s(&w, 0, 0, 65 * s) == 60 && vkpg_idle_s(&w, 1, 0, 66 * s) == 0 && vkpg_idle_s(&w, 1, 0, 246 * s) == 180, "a key checked starts the count again");
+        CHECK(vkpg_idle_s(&w, 1, 1, 900 * s) == 0 && vkpg_idle_s(&w, 1, 0, 930 * s) == 30, "time in the background does not count");
         CHECK(vkpg_hold(1, 4, 1, s, 0, 0, 1) == VKPG_HOLD_LOST, "the device lost: the game goes on");
         CHECK(vkpg_hold_cap(1, 1, 8) == 8 && vkpg_hold_cap(VKPG_CAP, 1, 2) == VKPG_CAP,
               "Strong uses the driver and prepare slots during the boot hold");

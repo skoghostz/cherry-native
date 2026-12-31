@@ -1370,3 +1370,25 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Fix:** `hle_oe.c` answers that TensorRT is unavailable; `hle_misc.c` binds the camera events and answers the camera and audio queries as an offline chat does.
 - **Check:** the game passes its startup.
 - **Found on:** Super Mario Party Jamboree + Jamboree TV (upstream). Ported 2026-12-19, not yet checked on a phone.
+
+### File calls on mounts the SDK owns
+
+- **Symptom:** a game reports a corrupt or missing file although its own library mounted the storage.
+- **Cause:** the host answered `nn::fs` calls for every path, also for mounts the game's own SDK made (a storage or a file system object), which the host does not know.
+- **Fix:** general: `dm/host/hle_fs.c` hands calls on such mounts and their handles to the SDK's own functions, after Banana Native #1152.
+- **Open:** renames across SDK mounts are not handed over; not run on a phone here.
+- **Found on:** Nintendo Switch Sports Resort (issue 33).
+
+### The launcher closes at its first window in dark mode (Android 10)
+
+- **Symptom:** (Android 10, dark mode) the app closes when it opens, or at a dialog.
+- **Cause:** Android 10 loads a colour list as a drawable only from `res/color/`; the night lists are in `res/color-night/`, and the theme named them as window backgrounds.
+- **Fix:** window backgrounds are plain colours up to Android 10 (`values/cherry_window_colors.xml`) and the theme's own from Android 11 (`values-v30`).
+- **Found on:** issue 68 (Galaxy S9+).
+
+### A build's sheet is empty, and a listed game has no cover on Home (Android)
+
+- **Symptom:** (Android) the sheet over Home shows only Close when a build starts; a Switch 2 .nup has its cover on its page and not on Home.
+- **Cause:** Home's redraw took the progress card out of the open sheet (`Library.render`). Covers were read only for games the folder scan found.
+- **Fix:** the card stays in the sheet while it is open; `Library.listIcons` reads the covers of the other listed games.
+- **Found on:** issue 62.
