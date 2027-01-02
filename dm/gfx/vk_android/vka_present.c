@@ -22,6 +22,7 @@
 #include "game_profile.h"
 #endif
 #include "vka_present_fit.h"
+#include "vka_present_handoff.h"
 #include "vka_ovl.h"
 #include "../../host/companion.h"
 #include "../../host/audio_sync.h"
@@ -748,6 +749,21 @@ static int swap_create(void) {
          V.display_timing ? ", display timing" : "");
     return 1;
 }
+static uint64_t g_pq_sent;   // the newest ticket whose copy is on the queue while its present may still wait in Android (queue_buffer)
+// Asterwake 2eeef931: the window's queueBuffer (vka_present_handoff.h). t_handoff: this thread's vkQueuePresentKHR holds the queue lock since t_handoff
+static vkaho_queue_fn g_queue_buffer; static int g_handoff_ok; static _Thread_local uint64_t t_handoff, t_handoff_ticket;
+void vka_qhold_add(int k, uint64_t ns);
+static int queue_buffer(void *window, void *buffer, int fence_fd) {
+    if (t_handoff) {
+        vka_qhold_add(1, now_ns() - t_handoff); t_handoff = 0;
+        pthread_mutex_unlock(&V.qmu);
+        pthread_mutex_lock(&g_pmu);
+        if (t_handoff_ticket > g_pq_sent) g_pq_sent = t_handoff_ticket;
+        pthread_cond_broadcast(&g_pcv);
+        pthread_mutex_unlock(&g_pmu);
+    }
+    return g_queue_buffer(window, buffer, fence_fd);
+}
 static void window_take(void) {   // g_pmu held
     ANativeWindow *w = g_win_new; uint64_t gen = g_win_gen; g_win_new = NULL;
     pthread_mutex_unlock(&g_pmu);
@@ -761,6 +777,8 @@ static void window_take(void) {   // g_pmu held
         VkResult r = nx_linux_vk_surface(w, V.inst, &g_surf) ? VK_ERROR_INITIALIZATION_FAILED : VK_SUCCESS; VkBool32 ok = VK_FALSE;
 #else
         VkResult r = vk.vkCreateAndroidSurfaceKHR(V.inst, &si, NULL, &g_surf); VkBool32 ok = VK_FALSE;
+        g_handoff_ok = vkaho_hook(w, queue_buffer, &g_queue_buffer);
+        if (!g_handoff_ok) VLOG("present: this window's queueBuffer is not as expected: the queue lock is held through vkQueuePresentKHR (DM_VK_PRESENT_HANDOFF)");
 #endif
         if (!r) vk.vkGetPhysicalDeviceSurfaceSupportKHR(V.pd, V.qf, g_surf, &ok);
         if (r || !ok) { VRED("surface on window %p: %d, present support %d", (void *)w, r, ok); if (!r) vk.vkDestroySurfaceKHR(V.inst, g_surf, NULL); g_surf = VK_NULL_HANDLE; }
@@ -1107,7 +1125,7 @@ static int present_one(const pq_item *it, int generated) {
         pthread_mutex_unlock(&V.qmu); usleep(14000); pthread_mutex_lock(&V.qmu);
     }
     uint64_t th2 = now_ns();
-    VkResult pr = r;
+    VkResult pr = r; int handoff = 0;   // 1: queue_buffer gave the queue lock back
     if (!r) {
         // The image's desired present time, chosen here, after the waits above (the frame's timeline value, a gate, the queue lock) and the submission: chosen before them
         // it could be past already when presented (a wait of up to the gate's 30 ms on Turnip), and a failed submission advanced the next frame's time
@@ -1132,14 +1150,17 @@ static int present_one(const pq_item *it, int generated) {
         VkPresentTimeGOOGLE pt = {(uint32_t)it->ticket, want};
         VkPresentTimesInfoGOOGLE ptv = {VK_STRUCTURE_TYPE_PRESENT_TIMES_INFO_GOOGLE, .swapchainCount = 1, .pTimes = &pt};
         VkPresentInfoKHR pi = {VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, .pNext = V.display_timing ? &ptv : NULL, .waitSemaphoreCount = 1, .pWaitSemaphores = &g_sdone[idx], .swapchainCount = 1, .pSwapchains = &g_swap, .pImageIndices = &idx};
+        t_handoff_ticket = it->ticket; t_handoff = g_handoff_ok && VKA_ENV("DM_VK_PRESENT_HANDOFF", 1) ? th2 : 0;
+        handoff = t_handoff != 0;
         pr = vk.vkQueuePresentKHR(V.q, &pi);
+        handoff = handoff && !t_handoff; t_handoff = 0;   // (still set: Android did not come to queueBuffer, the lock is still held)
     }
     int accepted = pr == VK_SUCCESS || pr == VK_SUBOPTIMAL_KHR;
     if (it->ticket && accepted)
         atomic_store_explicit(&g_last_game_present, it->ticket, memory_order_relaxed);
     uint64_t tend = now_ns();
-    vka_qhold_add(0, th1 - th0); vka_qhold_add(1, tend - th2);
-    pthread_mutex_unlock(&V.qmu);
+    vka_qhold_add(0, th1 - th0);
+    if (!handoff) { vka_qhold_add(1, tend - th2); pthread_mutex_unlock(&V.qmu); }
     // Evenwake learns when a game frame's first image was done between the second's submission and its present, which needs its own Turnip patch (a present without the queue
     // lock). Here it is learned right after that present, which on Android returns when the image queued before it is done: on any driver, and it moves the images from the next game frame on
     if (!r && it->timeline && it->second && g_refresh_ns && g_prev_copy && !vka_hung() && vk.vkWaitForFences(V.dev, 1, &g_prev_copy, VK_TRUE, 50000000ull) == VK_SUCCESS)
@@ -1301,10 +1322,10 @@ void vka_present_settle(void) {
     double ms = present_gate_wait_ms();
     if (!(ms > 0) || vka_hung() || !VKA_ENV("DM_VK_GATE_AFTER_PRESENT", 1)) return;
     pthread_mutex_lock(&g_pmu);
-    if (g_thread_up && g_pq_done < g_pq_fill) {
+    if (g_thread_up && g_pq_done < g_pq_fill && g_pq_sent < g_pq_fill) {
         uint64_t ns = (uint64_t)((ms + 50.0) * 1e6); struct timespec dl; clock_gettime(CLOCK_REALTIME, &dl);
         dl.tv_sec += (time_t)(ns / 1000000000u); dl.tv_nsec += (long)(ns % 1000000000u); if (dl.tv_nsec >= 1000000000) { dl.tv_sec++; dl.tv_nsec -= 1000000000; }
-        while (g_thread_up && g_pq_done < g_pq_fill) if (pthread_cond_timedwait(&g_pcv, &g_pmu, &dl)) break;
+        while (g_thread_up && g_pq_done < g_pq_fill && g_pq_sent < g_pq_fill) if (pthread_cond_timedwait(&g_pcv, &g_pmu, &dl)) break;
     }
     pthread_mutex_unlock(&g_pmu);
 }

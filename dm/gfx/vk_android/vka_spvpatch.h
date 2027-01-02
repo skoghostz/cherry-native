@@ -52,6 +52,22 @@ uint32_t *vka_spv_ubo_row_mask(const uint32_t *w, size_t nw, size_t *out_nw, cha
 // stays in its quad for the survivors' derivatives as Maxwell's discarded lane does (vka_spvpatch.c vka_spv_kill_demote): a malloc'd copy (*out_nw words, *changed the sites
 // rewritten); NULL with err empty when there is nothing to do, NULL with the reason in err when the module cannot be read. Idempotent
 uint32_t *vka_spv_kill_demote(const uint32_t *w, size_t nw, size_t *out_nw, int *changed, char *err, size_t errn);
+// 355: a pixel shader's butterfly shuffles (SHFL.BFLY) by OpGroupNonUniformShuffleXor, and the election of one lane per object dropped where every lane stores the same constant at
+// the same address (vka_spvpatch.c vka_spv_fs_warp): a malloc'd copy (*out_nw words); NULL with err empty when there is nothing to do, NULL with the reason in err otherwise
+uint32_t *vka_spv_fs_warp(const uint32_t *w, size_t nw, size_t *out_nw, int *xors, int *once, char *err, size_t errn);
+// 355: SHFL.UP helpers of libraries built by 354v2 to 355, which read lane L ^ I, made to read lane L - I again (vka_spvpatch.c vka_spv_shfl_up): a malloc'd copy; NULL as above
+uint32_t *vka_spv_shfl_up(const uint32_t *w, size_t nw, size_t *out_nw, int *sites, char *err, size_t errn);
+// What must run once a pixel in a pixel module: its discards (a cut-out's edge), VKA_CUTS_WRITE when it writes memory other than by a minimum, maximum, and / or (one run or four leave the
+// same), VKA_CUTS_ALL when it writes depth, reads the sample or its mask, or is no module (Asterwake 2.0.5, GPL-3.0)
+enum { VKA_CUTS_WRITE = 254, VKA_CUTS_ALL = 255 };
+int vka_spv_pixel_cuts(const uint32_t *w, size_t nw);
+uint32_t *vka_spv_sample_zero(const uint32_t *w, size_t nw, size_t *out_nw);   // the sample number read as 0 (vka_spvpatch.c)
+// 355: the pool table's search starts at the bounds of the pointer's 2 MiB chunk (vka_gmem.h; vka_spvpatch.c): a malloc'd copy with *loops searches changed; NULL when there are none
+uint32_t *vka_spv_gmem_short(const uint32_t *w, size_t nw, size_t *out_nw, int *loops);
+// 355: raw global memory reads at one pointer share one pool table lookup (vka_spvpatch.c vka_spv_gmem_group): a malloc'd copy; NULL as above
+uint32_t *vka_spv_gmem_group(const uint32_t *w, size_t nw, size_t *out_nw, int *reads, int *groups, char *err, size_t errn);
+// 3f8f8024 (Asterwake): a compute module whose workgroups wait for one another asks Turnip for fair scheduling (vka_spvpatch.c)
+uint32_t *vka_spv_fair(const uint32_t *w, size_t nw, size_t *out_nw);
 // 350: per-vertex inputs (PerVertexKHR) and barycentric weights (BaryCoordKHR) made the interpolated input and (1/3, 1/3, 1/3), for a device without fragment shader barycentrics
 // (vka_spvpatch.c vka_spv_bary_flatten): a malloc'd copy (*out_nw words); NULL with err empty when the module has neither
 uint32_t *vka_spv_bary_flatten(const uint32_t *w, size_t nw, size_t *out_nw, char *err, size_t errn);

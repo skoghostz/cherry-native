@@ -278,6 +278,8 @@ static int init_once(void) {
     VkPhysicalDeviceDriverProperties pdr0 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
     VkPhysicalDeviceProperties2 pp0 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &pdr0};
     vk.vkGetPhysicalDeviceProperties2(V.pd, &pp0);
+    int x_rate = VKA_ENV("DM_VK_VRS", 0) > 0 && has_ext(de, nde, VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME);   // 355: only when the player asks for it
+    if (x_rate) dext[ndext++] = VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME;
     int mesh_qcom = mesh_ext && pdr0.driverID == VK_DRIVER_ID_QUALCOMM_PROPRIETARY && !(mesh_env && *mesh_env);
     int x_mesh = mesh_ext && !(mesh_env && !strcmp(mesh_env, "0")) && !mesh_qcom;
     if (x_mesh) dext[ndext++] = VK_EXT_MESH_SHADER_EXTENSION_NAME;
@@ -351,6 +353,8 @@ static int init_once(void) {
     struct { VkStructureType sType; void *pNext; VkBool32 queuePerfHint; } fph = {(VkStructureType)1000302001};   // VkPhysicalDeviceQueuePerfHintFeaturesQCOM (not in the NDK's headers yet)
     LINK(x_vin, fvin) LINK(x_rob, frob) LINK(x_i8, fi8) LINK(x_div, fdiv) LINK(x_ph, fph) LINK(x_gpl, fgpl) LINK(x_mesh, fmesh) LINK(x_fault, ffault)
     LINK(core_m5 || x_m5, fm5)   // PEANUTS: bounded draw ranges
+    static VkPhysicalDeviceFragmentShadingRateFeaturesKHR frate = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_FEATURES_KHR};
+    LINK(x_rate, frate)
     LINK(x_xfb, fxfb)   // PEANUTS: transform feedback (vka_tf.c)
     LINK(x_fbl, ffbl) LINK(x_fbl, ffbd)   // PEANUTS: feedback loops (vka_draw.c)
     LINK(x_icc, ficc)   // PEANUTS: raw views without UBWC (vka_tex.c)
@@ -395,6 +399,7 @@ static int init_once(void) {
 #endif
     fxfb.geometryStreams = VK_FALSE; V.xfb = x_xfb && fxfb.transformFeedback;   // PEANUTS: transform feedback (vka_tf.c): captures of stream 0 only
     V.fb_loop = x_fbl && ffbl.attachmentFeedbackLoopLayout && ffbd.attachmentFeedbackLoopDynamicState;   // PEANUTS: feedback loops (vka_draw.c)
+    V.shading_rate = x_rate && frate.pipelineFragmentShadingRate; frate.primitiveFragmentShadingRate = frate.attachmentFragmentShadingRate = VK_FALSE;   // 355: DM_VK_VRS
     V.comp_ctl = x_icc && ficc.imageCompressionControl;   // PEANUTS: raw views without UBWC (vka_tex.c)
     fcr.inheritedConditionalRendering = VK_FALSE; V.cond_render = x_cr && fcr.conditionalRendering;   // PEANUTS: DM_VK_RC_GPU (vka_exec.c; no secondary command buffers)
     V.imageless = f12.imagelessFramebuffer;   // (enabled with the rest of f12)
@@ -436,6 +441,8 @@ static int init_once(void) {
     VLOG("bounded index buffer bindings: %s", vk.vkCmdBindIndexBuffer2KHR ? (core_m5 ? "core 1.4" : "KHR_maintenance5") : "unavailable");
     if (V.xfb && !(vk.vkCmdBindTransformFeedbackBuffersEXT && vk.vkCmdBeginTransformFeedbackEXT && vk.vkCmdEndTransformFeedbackEXT)) V.xfb = 0;   // PEANUTS: transform feedback (vka_tf.c)
     if (V.fb_loop && !vk.vkCmdSetAttachmentFeedbackLoopEnableEXT) V.fb_loop = 0;   // PEANUTS: feedback loops
+    V.shading_rate = V.shading_rate && vk.vkCmdSetFragmentShadingRateKHR;
+    if (VKA_ENV("DM_VK_VRS", 0) > 0) { if (V.shading_rate) VLOG("VRS on (DM_VK_VRS=%d)", VKA_ENV("DM_VK_VRS", 0)); else VRED("VRS asked for, and this driver has no variable rate shading (VK_KHR_fragment_shading_rate): every pixel is shaded"); }
     VLOG("attachment feedback loops (VK_EXT_attachment_feedback_loop_layout + _dynamic_state): %s", V.fb_loop ? "on: a draw sampling its own attachment says so (DM_VK_FB_LOOP=0: off)" :
          x_fbl ? "extensions without the features" : fbl_off ? "off (DM_VK_FB_LOOP=0 or DM_VK_NO_FB_LOOP=1)" : "not on this device");
     fp_wrap_compiles();

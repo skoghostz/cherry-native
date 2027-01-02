@@ -321,7 +321,7 @@ static vka_img *g_lrz_prev;   // the depth image of the last pass that had one (
 // first content is done (slot_late_locked, zomb_poll_locked); it is out of the maps and the live list at once, so nothing uploads to it or shares it meanwhile.
 // On NVN a finalized texture's descriptor in the pool still reads its storage. Caller holds g_tmu; 1 = kept
 enum { ZOMB_FRAMES = 3, LATE_FRAMES = 4 };
-typedef struct { vka_img *im; uint64_t frame; } zomb_t;
+typedef struct { vka_img *im; uint64_t frame; int swapped; } zomb_t;   // swapped: only the image a live texture had before its rebase (img_rebase), under that texture's serial (Asterwake 691e5cf2)
 static zomb_t *g_zomb; static int g_nzomb, g_zombcap; static uint64_t g_zomb_n;
 static int idlog_serial(uint64_t serial);
 // Images a pool slot named, let go (g_rel, under g_tmu; DM_VK_POOL_REL_REWRITE, live, default 1): their slots are written again at the next submission (vka_tex_prepare,
@@ -333,7 +333,7 @@ static uint64_t g_rel[REL_MAX]; static int g_nrel, g_rel_over; static uint64_t g
 static int zomb_keep_locked(vka_img *im) {
     if (!im->pool_named || !VKA_ENV("DM_VK_POOL_SWAP_LATE", 1)) return 0;
     if (g_nzomb == g_zombcap) { int n = g_zombcap ? g_zombcap * 2 : 256; zomb_t *a = realloc(g_zomb, (size_t)n * sizeof *a); if (!a) return 0; g_zomb = a; g_zombcap = n; }
-    g_zomb[g_nzomb++] = (zomb_t){im, vka_frame()}; g_zomb_n++;
+    g_zomb[g_nzomb++] = (zomb_t){im, vka_frame(), 0}; g_zomb_n++;
     return 1;
 }
 // Parked images (DM_VK_IMG_PARK=<frames>, live, default 0 = off): an image whose last texture object was finalized waits that many frames, unmapped but live (refs 0, on the
@@ -1935,6 +1935,7 @@ static int upload_rows_tracked(vka_img *im, const tex_t *t, VkCommandBuffer cb, 
 // (within lo..hi) are deswizzled and copied, runs of them through scratch memory, as upload_sparse_parts does. Splatoon Raiders keeps an 8192x8192 BC5 texture (85.3 MiB with its levels)
 // in memory beside data the CPU writes every frame: the whole texture was deswizzled and copied 9-10 times a frame (850 MB, 255 ms) for a few 64 KiB blocks. DM_VK_BANDS=0 = whole
 // texture again. 0 = not such a texture, or content the GPU has pending writes over (the caller uploads all of it)
+static int rows_mt(const nvn_texdesc *d, uint32_t lv, uint32_t ly, const uint8_t *src, uint8_t *dst, size_t pitch, uint32_t y0, uint32_t y1);
 static int upload_bands_tracked(vka_img *im, const tex_t *t, VkCommandBuffer cb, size_t lo, size_t hi, uint64_t stamp) {
     const nvn_texdesc *d = &t->d; const vka_fmt *f = &im->f;
     if (!VKA_ENV("DM_VK_BANDS", 1) || im->vpool || im->m.z || im->is_video || vka_nan_on() || f->kind >= 3 || d->target == NVN_TEXTURE_TARGET_3D || im->depth > 1 ||
@@ -1975,7 +1976,7 @@ static int upload_bands_tracked(vka_img *im, const tex_t *t, VkCommandBuffer cb,
                 uint32_t y0 = k * band_rows, y1 = k1 * band_rows < by ? k1 * band_rows : by;
                 size_t sz = (size_t)(y1 - y0) * pitch;
                 vka_span s; if (!vka_scratch(sz, 16, &s)) { free(bst); return 0; }
-                if (nvn_deswizzle_rows(d, tl, ly, t->mem, s.ptr - (size_t)y0 * pitch, pitch, y0, y1)) {
+                if (rows_mt(d, tl, ly, t->mem, s.ptr - (size_t)y0 * pitch, pitch, y0, y1)) {
                     VRED_ONCE("texture serial %llu format %#x target %d: no CPU deswizzle", (unsigned long long)t->serial, d->format, d->target); free(bst); return 0; }
                 uint32_t py0 = y0 * f->bh, py1 = y1 * f->bh > h ? h : y1 * f->bh;
                 VkBufferImageCopy cp = {s.off, bx * f->bw, (y1 - y0) * f->bh, {im->aspect, lv, ly, 1}, {0, (int32_t)py0, 0}, {w, py1 - py0, 1}};
@@ -2260,6 +2261,7 @@ static int img_rebase(vka_img *im, uint32_t base, VkCommandBuffer cb) {
     }
     vka_img *old = calloc(1, sizeof *old);
     if (!old) { g_img_bytes -= n->bytes; img_destroy(n); return 0; }
+    old->serial = im->serial; old->pool_named = im->pool_named;
     old->img = im->img; old->m = im->m; old->views = im->views; old->rs = im->rs; old->va = im->va;
     uint32_t ob = im->base, ol = im->levels; uint64_t obytes = im->bytes;
     g_img_bytes -= im->bytes;
@@ -2290,7 +2292,8 @@ static int img_rebase(vka_img *im, uint32_t base, VkCommandBuffer cb) {
                      (unsigned long long)im->serial, im->d.width, im->d.height, im->d.format, im->base, k0, k1 - 1);
         }
     }
-    vka_after(vka_fence_last() + 1, img_destroy, old);
+    if (zomb_keep_locked(old)) g_zomb[g_nzomb - 1].swapped = 1;   // (a slot may name it a little longer: slot_late_locked)
+    else vka_after(vka_fence_last() + 1, img_destroy, old);
     if (V.scoped_map || V.descriptor_join) atomic_fetch_add_explicit(&g_tgen, 1, memory_order_release);
     unsigned nid = redirty_ids(im);
     if (g_rebase++ < 32) VLOGQ(tex, "sparse texture serial %llu %ux%u format %#x: levels %u+%u → %u+%u (%.1f → %.1f MiB of image memory, %u texture IDs written again)", (unsigned long long)im->serial, im->d.width, im->d.height,
@@ -2303,9 +2306,12 @@ static void sparse_refresh(vka_img *im, VkCommandBuffer cb) {
     if (b < im->bfloor && vks_va_free() < im->bneed) b = im->bfloor;   // (levels left out for the sparse address space; tried again once what the finer level asked for is free: a
                                                                           // rebase counts the old image's address space until it goes, vka_after, and a finer start must fit beside the current image)
     if (im->dcap && !im->rs) { uint32_t bd = dense_floor(&im->d, &im->L, b); if (bd > b) b = bd; }   // (a dense image under DM_VK_SPARSE_DENSE_MB: no rebase to a start the cap moves back)
+    uint64_t part = vka_rp_prep_fence(); if (!part) part = vka_rp_fence();
     if (vmin != im->vmin) {   // the views start elsewhere: the texture IDs that name it are written again
         if (g_rebase < 32) VLOGQ(tex, "sparse texture serial %llu %ux%u format %#x: sampled from level %u (was %u)", (unsigned long long)im->serial, im->d.width, im->d.height, im->d.format, vmin, im->vmin);
         if (V.scoped_map || V.descriptor_join) atomic_fetch_add_explicit(&g_tgen, 1, memory_order_release);
+        // Finer levels are filled by this part, but the parts still on the GPU read the slot when they run: it changes once they are done. Coarser ones are filled already
+        im->swap_fence = vmin < im->vmin ? part : 0;
         im->vmin = vmin; redirty_ids(im);
     }
     // A new image (rebase): its barrier and its whole upload in the upload batch when cb is the replay's (nothing recorded before reads the new image)
@@ -2315,7 +2321,7 @@ static void sparse_refresh(vka_img *im, VkCommandBuffer cb) {
         if (made) upload_sparse(im, ucb ? ucb : cb, 1);
         g_sp_keep = 0;
         if (ucb) vka_up_end();
-        if (made) return;
+        if (made) { im->swap_fence = part; return; }
     }
     upload_sparse(im, cb, 0);
 }
@@ -4410,6 +4416,18 @@ static int up_parallel(up_part *p, uint32_t n, int *fail) {
     pthread_mutex_unlock(&g_up_one);
     return 1;
 }
+// A changed texture's block rows y0..y1 (upload_bands_tracked), shared with the helpers from DM_VK_UPLOAD_MT_MIN bytes on: the recording thread read them alone, about 0.35 ms
+// per MB (Asterwake 4da8a9ef measured up to 72 MB in one frame of Ocarina of Time's Castle Town). Returns when all are done. 0 = done, else no CPU deswizzle
+static int rows_mt(const nvn_texdesc *d, uint32_t lv, uint32_t ly, const uint8_t *src, uint8_t *dst, size_t pitch, uint32_t y0, uint32_t y1) {
+    enum { PARTS = 64 }; up_part p[PARTS]; uint32_t n = 0, rows = y1 - y0; size_t sz = (size_t)rows * pitch; int fail = 0, minb = VKA_ENV("DM_VK_UPLOAD_MT_MIN", 256 << 10);
+    if (rows && sz >= (size_t)(minb > 0 ? minb : 1)) {
+        _Atomic int bad = 0; size_t want = sz / PARTS > 65536 ? sz / PARTS : 65536; uint32_t per = (uint32_t)((want + pitch - 1) / pitch);
+        if (per < (rows + PARTS - 1) / PARTS) per = (rows + PARTS - 1) / PARTS;
+        for (uint32_t y = y0; y < y1; y += per) p[n++] = (up_part){d, src, dst, pitch, lv, ly, y, y + per < y1 ? y + per : y1, &bad};
+        if (up_parallel(p, n, &fail)) return fail;
+    }
+    return nvn_deswizzle_rows(d, lv, ly, src, dst, pitch, y0, y1);
+}
 // The block-linear pieces of a texture of at least DM_VK_UPLOAD_MT_MIN bytes, deswizzled in parallel into their scratch spans and copied; 0 = not taken (the serial path does it)
 static int upload_mt(vka_img *im, const tex_t *t, VkCommandBuffer cb, uint64_t *nbytes) {
     const nvn_texdesc *d = &t->d; const vka_fmt *f = &im->f;
@@ -6062,7 +6080,7 @@ void vka_tex_handle_log(const uint32_t *wd, size_t n, uint64_t key, int buf) {
         const treg_ent *e = &g_treg[id]; if (e->img || !e->t.serial || !e->t.mem) continue;
         uint64_t ss = vkps_serial(&g_sv[0], id); smap_ent *se = map_get(e->t.serial); vka_img *own = se ? se->im : NULL;
         vka_img *si = NULL; smap_ent *ses = ss ? map_get(ss) : NULL; if (ses) si = ses->im;
-        int zomb = 0; for (int z = 0; !si && ss && z < g_nzomb; z++) if (g_zomb[z].im->serial == ss) { si = g_zomb[z].im; zomb = 1; }
+        int zomb = 0; for (int z = 0; !si && ss && z < g_nzomb; z++) if (g_zomb[z].im->serial == ss && !g_zomb[z].swapped) { si = g_zomb[z].im; zomb = 1; }
         if (!si && own && own->serial == ss) si = own;
         nl++;
         VLOG("handle log: frame %llu %016llx b%d word %zu: ID %u sampler %u texture serial %llu format %#x %ux%ux%u levels %u storage %p pool %s | own image %llu | slot image %llu %s%s mode %d gpu %d drawn %llu first fence %llu (done %llu) %ux%u layers %u",
@@ -6086,12 +6104,13 @@ void vka_tex_handle_log(const uint32_t *wd, size_t n, uint64_t key, int buf) {
 // 0 = write the slot now, 1 = put off (the caller marks the ID dirty again), 2 = put off earlier in this same prepare. The slot write at a draw's own binding
 // (vka_tex_id_view) is not put off. ponytail: 64 IDs at a time, more are written at once; raise it if a game moves more textures in one frame
 static struct { int id; uint64_t old, ser, frame, prep; } g_late[64]; static int g_nlate; static uint64_t g_late_n, g_late_gaveup, g_prep_n, g_late_other;
-static int slot_late_locked(int id, uint64_t serial) {
+static int slot_late_locked(int id, uint64_t serial, VkImageView v) {
     int k = 0; while (k < g_nlate && g_late[k].id != id) k++;
     if (k < g_nlate && g_late[k].prep == g_prep_n) return 2;
     uint64_t old = vkps_serial(&g_sv[0], (uint32_t)id), done = vka_done(), fr = vka_frame();
     smap_ent *se = map_get(serial); vka_img *im = se ? se->im : NULL;
-    int late = im && vkps_late(old, serial, im->first_fence, done), on = VKA_ENV("DM_VK_POOL_SWAP_LATE", 1) != 0;
+    int late = im && vkps_late(old, serial, im->first_fence, done), same = im && vkps_late_view(&g_sv[0], (uint32_t)id, (const void *)v, serial, im->swap_fence, done), on = VKA_ENV("DM_VK_POOL_SWAP_LATE", 1) != 0;
+    late |= same;
     if (k < g_nlate) {   // put off at an earlier prepare
         if (g_late[k].ser != serial) { g_late[k].ser = serial; g_late[k].frame = fr; }   // (registered again meanwhile: the wait is for this image's content now)
         if (late && on && fr < g_late[k].frame + LATE_FRAMES) { g_late[k].prep = g_prep_n; return 1; }
@@ -6106,9 +6125,9 @@ static int slot_late_locked(int id, uint64_t serial) {
     // ID the game gave to another texture (a new scene's, often over a pool that was finalized) gets its new image at once: the old image is another texture, and a pass
     // that runs once in those frames keeps what it read for good. Kirby Air Riders gives the race's texture IDs to the Air Ride menu's light probes after a race and bakes
     // the menu's vertex lighting from them in one frame (compute dc18): the bake read the race's textures and the menu stayed over-lit, cyan or grey until a restart
-    if (on && VKA_ENV("DM_VK_POOL_SWAP_LATE_SAME", 1)) {
+    if (on && !same && VKA_ENV("DM_VK_POOL_SWAP_LATE_SAME", 1)) {
         vka_img *o = NULL; smap_ent *os = map_get(old); if (os) o = os->im;
-        for (int z = 0; !o && z < g_nzomb; z++) if (g_zomb[z].im->serial == old) o = g_zomb[z].im;
+        for (int z = 0; !o && z < g_nzomb; z++) if (g_zomb[z].im->serial == old && !g_zomb[z].swapped) o = g_zomb[z].im;
         // And among the live images: a texture ID registered again lets its old serial's map entry go at once while the image lives on (Ocarina of Time's baked-lighting
         // atlases, re-registered every 14-18 frames: the image goes two or three registrations later). Not found, the slot took the new image at once and the parts on the
         // GPU before its first content (held at a gate) sampled it unwritten: neon or missing ice in Zora's Domain. Only a pool-named image that is no level child: let go while the
@@ -6135,6 +6154,12 @@ static int slot_late_locked(int id, uint64_t serial) {
                            (unsigned long long)fr, id, (unsigned long long)serial, (unsigned long long)old, (unsigned long long)im->first_fence, (unsigned long long)done, on ? "put off until they are done" : "written at once");
     if (!on) return 0;
     g_late[g_nlate].id = id; g_late[g_nlate].old = old; g_late[g_nlate].ser = serial; g_late[g_nlate].frame = fr; g_late[g_nlate++].prep = g_prep_n;
+    if (same) {
+        static uint64_t ns; ns++;
+        if (ns <= 4 || !(ns & (ns - 1))) VLOGQ(pool, "pool slot %d: serial %llu (%ux%u format %#x) has new levels, filled in fence %llu while the newest done is %llu: frame %llu, the slot keeps the old ones until the parts between are done (%llu so far)",
+            id, (unsigned long long)serial, im->d.width, im->d.height, im->d.format, (unsigned long long)im->swap_fence, (unsigned long long)done, (unsigned long long)fr, (unsigned long long)ns);
+        return 1;
+    }
     uint64_t n = ++g_late_n;
     if (n <= 4 || !(n & (n - 1))) VLOGQ(pool, "pool slot %d: a new image (serial %llu, %ux%u format %#x) replaces the one it names (serial %llu) while fences %llu to %llu are not done: written once they are, so no part on the GPU samples it before its first content (%llu so far, %llu written after %d frames without that; %llu images kept past their release; DM_VK_POOL_SWAP_LATE=0 writes at once)",
                                        id, (unsigned long long)serial, im->w, im->h, im->d.format, (unsigned long long)old, (unsigned long long)(done + 1), (unsigned long long)(im->first_fence - 1), (unsigned long long)n, (unsigned long long)g_late_gaveup, LATE_FRAMES, (unsigned long long)g_zomb_n);
@@ -6145,7 +6170,7 @@ static int late_names(uint64_t serial) { for (int k = 0; k < g_nlate; k++) if (g
 static void zomb_poll_locked(void) {
     uint64_t fr = vka_frame();
     for (int i = 0; i < g_nzomb;) {
-        vka_img *im = g_zomb[i].im; int held = fr < g_zomb[i].frame + ZOMB_FRAMES;
+        vka_img *im = g_zomb[i].im; int held = !g_zomb[i].swapped && fr < g_zomb[i].frame + ZOMB_FRAMES;
         for (int k = 0; k < g_nlate && !held; k++) held = g_late[k].old == im->serial;
         if (held) { i++; continue; }
         uint64_t f = vka_fence_last() + 1; if (f < im->last_fence) f = im->last_fence;
@@ -6704,7 +6729,7 @@ static void reup_log(const vka_img *im, size_t lo, size_t hi) {
 // that memory is the texture, so its content is what was written; here the image kept the GPU's content, since a GPU-drawn image does not follow its pages (Kirby Air Riders:
 // the menu's vertex lighting images, 4096x36 and 64x17-21 R11G11B10, are baked in place by a compute pass each time the menu loads; without the reset the bake built on the last
 // one and the menu went over-lit, then white). Ranges are queued from any thread and matched one prepare later (the hook runs before the write lands).
-// DM_VK_GW_HOSTWRITE (live): 0 = log only, 1 = re-upload an image the write covers whole, 2 = re-upload on any overlap (diagnostic)
+// DM_VK_GW_HOSTWRITE (live): 0 = nothing (log only with DM_VK_GW_HOSTWRITE_LOG), 1 = re-upload an image the write covers whole, 2 = re-upload on any overlap (diagnostic)
 void dm_guest_write_prep_register(void (*fn)(void *addr, size_t len));
 #define HW_Q 256
 typedef struct { uintptr_t a; size_t n; } hw_rng;
@@ -6719,8 +6744,8 @@ static void hostwrite_hook_once(void) { dm_guest_write_prep_register(hostwrite_n
 static void hostwrite_match_locked(VkCommandBuffer cb) {   // (g_tmu held) the ranges queued at the previous prepare against the GPU-drawn images; this prepare's queued for the next
     static pthread_once_t o = PTHREAD_ONCE_INIT; pthread_once(&o, hostwrite_hook_once);
     int nr = g_nhwr;
-    if (nr) {
-        int mode = VKA_ENV("DM_VK_GW_HOSTWRITE", 0), lines = VKA_ENV("DM_VK_GW_HOSTWRITE_LOG", 64); static int nl;
+    int mode = VKA_ENV("DM_VK_GW_HOSTWRITE", 0), lines = VKA_ENV("DM_VK_GW_HOSTWRITE_LOG", 0); static int nl;
+    if (nr && (mode || nl < lines)) {   // (by default nothing is asked for: this walked every live image after each file read, for a log nobody read. Asterwake b4872708)
         for (int i = 0; i < g_nlive; i++) {
             vka_img *im = g_live[i];
             if (!im->gpu_owned || !im->mem || im->par || im->vpool || img_pool_dead(im)) continue;
@@ -7060,7 +7085,7 @@ void vka_tex_prepare(VkCommandBuffer cb) {
         int id = g_tdirty[k]; g_tdflag[id] = 0;
         if (id >= (int)(g_treg[id].img ? g_nimg_slots : g_ntex_slots)) { VRED_ONCE("texture ID %d beyond the table", id); continue; }
         uint64_t ser = 0; write_tex(id, cb, &w[nw], &ii[nw], &ser);
-        if (!w[nw].dstBinding && ser) { int l = slot_late_locked(id, ser); if (l == 1) late[nlate++] = id; if (l) continue; }   // (its slot keeps the image it names until the next prepare)
+        if (!w[nw].dstBinding && ser) { int l = slot_late_locked(id, ser, w[nw].pImageInfo->imageView); if (l == 1) late[nlate++] = id; if (l) continue; }   // (its slot keeps the image it names until the next prepare)
         if (slot_put_locked((int)w[nw].dstBinding, id, w[nw].pImageInfo->imageView, ser, 2)) nw++;   // (a slot that holds that view already: not written again)
         if (nw == BATCH) { vk.vkUpdateDescriptorSets(V.dev, (uint32_t)nw, w, 0, NULL); nw = 0; }
     }

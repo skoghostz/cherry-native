@@ -2665,6 +2665,9 @@ public final class MainActivity extends Activity {
     /** PEANUTS: the profile's shader inputs for the in-place shader upgrade (ShaderUpgradeUi: a library of other shader tables gets none), null without a profile */
     private static String shaderInputs(String titleId) { Profile p = Profile.of(titleId); return p == null ? null : p.shaderInputs; }
 
+    /** A game without a shader library whose layer has built fewer shaders than this has next to nothing to draw with: launchShaders says so at each start */
+    private static final int ON_DEMAND_FEW = 200;
+
     /** PEANUTS: launch's end, from its shader check on (split off so that it can run after an in-place shader upgrade, ShaderUpgradeUi) */
     private void launchShaders(Game g, File gd, boolean dump, Runnable pickPack) {
         if (isFinishing() || isDestroyed()) return;   // PEANUTS: the launcher went while the shaders were upgraded
@@ -2673,10 +2676,15 @@ public final class MainActivity extends Activity {
         // (a dump) or another pack folder
         String lp = Pack.libraryProblem(new File(g.packDir), g.titleId);
         if (lp != null && Pack.shadersOnDemand(new File(g.packDir), g.titleId, Prefs.layerEnv(this, g.titleId))) {   // no library to play on, the shader layer builds what the game asks for as it runs: no question
-            if (!Prefs.layerExplained(this, g.titleId)) {   // the first start of this game on demand: once, what to expect (Prefs.layerExplained)
+            // What to expect, at the first start of this game on demand, and again while the layer has built next to nothing (ON_DEMAND_FEW): a Prepare that stopped
+            // before its shaders otherwise leads to a black picture with no word at every later start (Cherry issue 65). A dump can be prepared from here
+            boolean few = LayerPending.built(new File(new File(g.packDir, "shaders"), LayerDir.NAME), Chains.VK(g.titleId)) < ON_DEMAND_FEW;
+            if (few || !Prefs.layerExplained(this, g.titleId)) {
                 Prefs.markLayerExplained(this, g.titleId);
-                new PadFocus.Builder(this).setTitle(Tx.s(R.string.home_shaders_build_as_you_play)).setMessage(PrepareText.LAYER_FIRST_RUN())
-                        .setPositiveButton(Tx.s(R.string.common_play), (d, w) -> start(g)).setNegativeButton(Tx.s(R.string.common_cancel), null).show();
+                AlertDialog.Builder b = new PadFocus.Builder(this).setTitle(Tx.s(R.string.home_shaders_build_as_you_play)).setMessage(PrepareText.LAYER_FIRST_RUN())
+                        .setPositiveButton(Tx.s(R.string.common_play), (d, w) -> start(g)).setNegativeButton(Tx.s(R.string.common_cancel), null);
+                if (dump) b.setNeutralButton(Tx.s(R.string.common_prepare), (d, w) -> prepareShaders(g));
+                b.show();
                 return;
             }
             start(g);

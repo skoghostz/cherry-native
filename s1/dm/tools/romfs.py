@@ -242,7 +242,10 @@ def walk(top, topdown=True, onerror=None, followlinks=False):
     # (nup.find, a binary search a level): a walk of Animal Crossing's 103,400 RomFS files took about 10 s on an AYN Thor, and the split walks it three times
     # (its files, runtime_nros, the Unreal check). The same names, in the same order, and the dirs a caller leaves in the list it was given are the ones walked
     # (os.walk's)
-    resolved = _resolve(top)
+    try: resolved = _resolve(top)
+    except OSError as error:   # a folder the image does not have is an empty walk, as os.walk's (issue 74)
+        if onerror: onerror(error)
+        return
     if not resolved:
         yield from _os.walk(top, topdown=topdown, onerror=onerror, followlinks=followlinks); return
     image, relative = resolved

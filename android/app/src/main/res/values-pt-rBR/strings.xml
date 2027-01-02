@@ -1453,6 +1453,10 @@
     <string name="gd_fid30_warn">Oclusão precisa: uma imagem mais fiel; pode ficar entre 26 e 28 FPS nas áreas mais pesadas.</string>
     <string name="gd_low30_line">Para celulares mais fracos ou com 8 GB de RAM. 30 FPS com o menor custo.</string>
     <string name="gd_low30_note">Portátil 0.5x FSR1, mesh desligado, 30 FPS, distância 80 (automática), folhagem 25%, piso de clock automático, memória Low End.</string>
+    <string name="gd_vrs_off">Desligado</string>
+    <string name="gd_vrs_light">Leve (2x1)</string>
+    <string name="gd_vrs_strong">Forte (2x2)</string>
+    <string name="gd_vrs_note">Calcula as superfícies uma vez para cada 2 ou 4 pontos; as bordas e as folhas recortadas continuam completas. Ajuda quando o chip gráfico é o limite e deixa as texturas mais suaves. Precisa do driver: Turnip em Adreno 7xx e 8xx, ou um driver de fábrica recente. Vale na próxima abertura.</string>
     <string name="gd_perf60_msg">"Portátil 0.5x FSR1, VRS Leve, mesh desligado, 60 FPS, distância 100, folhagem 25%, plantas reduzidas, dois quadros em voo.\n\n"</string>
     <string name="gs_experimental">Otimizações experimentais</string>
     <string name="gs_experimental_info">Desligadas por padrão. Valem na próxima abertura; cada linha é uma chave do host (DM_VK_*).</string>

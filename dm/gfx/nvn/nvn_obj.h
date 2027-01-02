@@ -146,6 +146,17 @@ typedef struct { const prog_t *prog; int32_t stages; } p_bind_program;
 // 24 for blend, multisample and depth-stencil, instead of 40 for all. Readers take that kind's size from bytes. Games size display-list heaps by GetCommandMemoryUsed: Super Mario Odyssey's
 // "DisplayList" GPU heap (62 MB, a bump allocator, main+0x5e8280) filled while a kingdom loaded with 40-byte state binds (39% of its bytes), and every display list after that got no memory
 typedef struct { int32_t kind; uint8_t bytes[0x18]; } p_bind_state;
+// NVN2's coarse shading (Asterwake b7f8a738). A viewport's palette turns a rate image's index into a rate, 4 bits per entry: 5 = one pixel shader run per pixel, 6 to 11 = one per
+// 2x1, 1x2, 2x2, 4x2, 2x4, 4x4 pixels, 1 to 4 = several per pixel, 0 = none. The SDK fills entries the game leaves out with 5. With no image bound every pixel reads index 0.
+// Palette mode 1 takes the viewport's palette; any other takes the one the shader names.
+enum { BIND_RATE_PALETTE = 14, BIND_RATE_MODE = 15, BIND_RATE_IMAGE = 16 };
+typedef struct { uint32_t view, on, rate[2]; } p_rate_palette;
+typedef struct { p_rate_palette pal; uint32_t mode, image; } shading_st;   // viewport 0's palette
+// log2 of the rate's width | height << 4; 0 = every pixel, also where the rate is not known here (an image, a palette named by the shader)
+static inline unsigned nvn_coarse_rate(const shading_st *s) {
+    static const uint8_t log2wh[16] = {[6] = 0x01, [7] = 0x10, [8] = 0x11, [9] = 0x12, [10] = 0x21, [11] = 0x22};
+    return s->pal.on && s->mode == 1 && !s->image ? log2wh[s->pal.rate[0] & 15] : 0;
+}
 typedef struct { int32_t first, n; uint32_t st[32]; } p_bind_vattr;   // NVN2 (Ampere) has 32 vertex attributes, the X1 16; the record holds n of them (RECN)
 typedef struct { int32_t first, n; vs_st st[16]; } p_bind_vstream;
 typedef struct { int32_t first, n; NVNbufferRange r[16]; } p_bind_vbuf;

@@ -655,6 +655,12 @@ DM_VK_FSR3_SHARP	developer	Graphics			text			both
 DM_VK_FSR3_VELOCITY	developer	Graphics			text			both							
 DM_VK_FSR3_WAVE	developer	Diagnostics			text		1 (quad shuffles) with Turnip, 0 with other drivers	both							
 DM_VK_FSR_SHARP	developer	Graphics			text			both							
+DM_VK_FS_WARP	developer	Graphics			text			both							
+DM_VK_GMEM_GROUP	developer	Graphics			text			both							
+DM_VK_GMEM_SHORT	developer	Graphics			text			both							
+DM_VK_FAIR	developer	Graphics			text			both							
+DM_VK_SHADING_RATE	developer	Graphics			text			both							
+DM_VK_PRESENT_HANDOFF	developer	Graphics			text			both							
 DM_VK_GATE_EVENT	developer	Graphics			text			both							
 DM_VK_GMEM_LIB	internal	Diagnostics			text			both						test harness	
 DM_VK_GMEM_MERGE	developer	Memory			text			both							
@@ -858,8 +864,8 @@ DM_VK_PREPARE	developer	Graphics			text		1: the game waits at its start until th
 DM_VK_PREPARE_CLOCK	developer	Packing			text			both							
 DM_VK_PREPARE_MAX_S	developer	Graphics			text		300 s	both							
 DM_VK_PREPARE_SHOW_MS	developer	Graphics			text		1000 ms	both							
-DM_VK_PREPARE_STALL_S	developer	Graphics			text		180 s without progress: the game goes on	both							
 DM_VK_PREPARE_SLOTS	developer	Graphics			text		4 compiles at once while the game waits (Turnip: its own 1 unless set)	both							
+DM_VK_PREPARE_STALL_S	developer	Graphics			text		180 s without progress: the game goes on	both							
 DM_VK_PRESENT_GATE_WAIT	developer	Performance			text		30 ms with Turnip, 0 (off) with other drivers	both							
 DM_VK_PRESENT_MODE	developer	Performance			text			both							
 DM_VK_PRESENT_NEAREST	developer	Performance			text			both							
@@ -975,11 +981,11 @@ DM_VK_TBUF_IMAGES_MB	developer	Memory			text			both
 DM_VK_TBUF_RECOPY	developer	Diagnostics			text			both							
 DM_VK_TESS_MODES	developer	Graphics			text			both							
 DM_VK_TEST_HANG	developer	Diagnostics			text			both							
+DM_VK_TEXID_ARM	developer	Diagnostics			text			both							
 DM_VK_TEXPOOL_ASYNC	developer	Memory			text			both							
 DM_VK_TEXU_ELEM	developer	Diagnostics			text			both							
 DM_VK_TEX_MEMO	developer	Memory			text			both							
 DM_VK_TEX_MEMO_WAYS	developer	Memory			text			both							
-DM_VK_TEXID_ARM	developer	Diagnostics			text			both							
 DM_VK_TEX_PEEK	developer	Diagnostics			text			both							
 DM_VK_TEX_PEEK_FROM	developer	Diagnostics			text			both							
 DM_VK_TEX_PEEK_LINES	developer	Diagnostics			text			both							

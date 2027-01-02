@@ -214,6 +214,9 @@ static void pred_busy_give(uint64_t k, int late) {
 }
 // A deliberate exit can kill a worker inside the driver. Its next prepare may retry the shader.
 void vka_pso_clean_exit(void) {
+    // exit() from inside a compile: Turnip ends the process with status 1 over a compute shader whose workgroup waits at a barrier with more waves than the chip can hold at once.
+    // Taken for a normal end, the busy file was dropped and the preparation came back to the same shader until it gave up. Noted as after a crash instead (Asterwake 612cf7e7)
+    if (build_mine()) { VRED("the driver ended the process while it compiled a shader: it is left out from the next run (DM_VK_DEADLY)"); deadly_note(0); return; }
     pthread_mutex_lock(&g_unf_mu);
     g_spec_exiting = 1;
     if (g_busy.n) { unlink(g_busy_path); g_busy.n = 0; }

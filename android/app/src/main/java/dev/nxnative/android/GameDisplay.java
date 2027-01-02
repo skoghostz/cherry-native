@@ -30,7 +30,7 @@ import java.util.Map;
 final class GameDisplay {
     private GameDisplay() {}
 
-    static final String K_MODE = "op_mode", K_FACTOR = "res_factor", K_UPSCALER = "upscaler", K_VRS = "vrs_rate", K_MIGRATED = "res_migrated";
+    static final String K_MODE = "op_mode", K_FACTOR = "res_factor", K_UPSCALER = "upscaler", K_VRS = "vrs_mode" /* 355: the old "vrs_rate" drove nothing in the engine; a choice left there does not come back on by itself */, K_MIGRATED = "res_migrated";
     // EVOLVED: 273 — the VRS coverage (light: the profiled hot shaders; wide: the profile's vrs_wide sources), whether the Upscaler was picked by hand (a profile's or a
     // default's FSR 1 becomes SGSR 1, a hand-picked one stays), and the 273 migration's mark
     static final String K_COVER = "vrs_cover", K_UPSCALER_MANUAL = "upscaler_manual", K_MIGRATED_273 = "res_migrated_273";
@@ -49,12 +49,16 @@ final class GameDisplay {
     static final String[] UPSCALER_NAMES = {"FSR1", "SGSR1", "Game's own (NDSR, heavy)", "Bilinear"};
     // EVOLVED: 275 item 7 — VRS is Off (the default) or Light: 2x2 on the hot passes only (DM_VK_OOT_HOTPASS_VRS, coverage light). Wide left the interface; a choice
     // stored with Wide coverage reads as Off, an old 2x1 as Light. The stored int stays the rate (0 / 2): vrsIdx and vrsStore map it to the two rows
-    static final String[] VRS_NAMES = {"Off", "Light (2x2)"};
+    static final String[] VRS_NAMES = {"Off", "Light (2x1)", "Strong (2x2)"};   // 355: DM_VK_VRS 0 / 1 / 2, real in the engine for every Switch 2 game and for Switch 1
+    static String[] vrsNames() { return new String[] {Words.s("gd_vrs_off", VRS_NAMES[0]), Words.s("gd_vrs_light", VRS_NAMES[1]), Words.s("gd_vrs_strong", VRS_NAMES[2])}; }
+    static String vrsNote() { return Words.s("gd_vrs_note", "Shades surfaces once for 2 or 4 pixels; edges and cut-out leaves keep every pixel. Helps where the graphics chip is the limit, and softens textures. Needs driver support: Turnip on Adreno 7xx and 8xx, or a recent stock driver. From the next start."); }
+    /** 355: the Mali flavor's own Switch 1 engine has no coarse shading */
+    static boolean vrsOffered(String id) { return !("mali".equals(BuildConfig.NX_FLAVOR) && id != null && id.startsWith("01")); }
     // The fog's fragment shaders left out of VRS (DM_VK_VRS_EXCLUDE_FS): of the hot list (vka_vrs_hot.h) the one shader of the AGL technique archive
     // (ApplicationPackage AglShader.sharcb: agl_technique_pfx, the volumetric and scattering fog); the others are model and terrain materials (shader_map.tsv)
     static final String VRS_FOG_FS = "5ad65c0eefd09c7f";
-    static int vrsIdx(int stored) { return stored > 0 ? 1 : 0; }
-    static int vrsStore(int w) { return w == 1 ? 2 : 0; }
+    static int vrsIdx(int stored) { return Math.max(0, Math.min(2, stored)); }
+    static int vrsStore(int w) { return vrsIdx(w); }
     // DEF-B B7: the four selectors' titles and the mode names from resources (Portuguese in values-pt-rBR)
     static String titleMode() { return Tx.s(R.string.defb_s2_mode); }
     static String titleRes() { return Tx.s(R.string.common_resolution); }
@@ -108,10 +112,9 @@ final class GameDisplay {
     static final String S1 = "s1_";
     static String s1Str(SharedPreferences sp, String key, String id, String dflt) { return sp.getString(gk(key, id), sp.getString(S1 + key, dflt)); }
     static String s1Mode(SharedPreferences sp, String id) { if (EldenSettings.on(id)) return DOCK; /* 352: docked only (EldenSettings) */ String m = s1Str(sp, K_MODE, id, DOCK); return HANDHELD.equals(m) ? HANDHELD : DOCK; }   // 317: Docked by default, as Peanuts and the console in its dock
-    static int s1Vrs(SharedPreferences sp, String id) {   // 0 or 2 (275 item 7); 316: always 0, the per-pass VRS broke the picture of every game (no VRS row for these games)
-        if (id != null) return 0;
-        if ("wide".equals(s1Str(sp, K_COVER, id, "light"))) return 0;
-        return sp.getInt(gk(K_VRS, id), sp.getInt(S1 + K_VRS, 0)) > 0 ? 2 : 0;
+    static int s1Vrs(SharedPreferences sp, String id) {   // 0, 1 or 2 (355; 316 had taken the old per-pass VRS out)
+        if (!vrsOffered(id)) return 0;
+        return vrsIdx(id != null && id.startsWith("04") ? sp.getInt(gk(K_VRS, id), sp.getInt(K_VRS, 0)) : sp.getInt(gk(K_VRS, id), 0));
     }
     static String s1Cover(SharedPreferences sp, String id) { return "light"; }
     static String s1Upscaler(SharedPreferences sp, String id) { String u = s1Str(sp, K_UPSCALER, id, "sgsr1"); for (String x : S1_UPSCALERS) if (x.equals(u)) return u; return "sgsr1"; }
@@ -149,7 +152,7 @@ final class GameDisplay {
             out.add("DM_VK_FSR=0"); out.add("DM_VK_PRESENT_SGSR=0"); out.add("DM_VK_NDSR=1"); out.add("DM_VK_LOW_RAM=1"); out.add("DM_VK_IMG_LIMIT_MB=768");
         }
         int vr = s1Vrs(sp, id);
-        if (vr > 0) { out.add("DM_VK_VRS=1"); out.add("DM_VK_VRS_RATE=" + (vr == 1 ? 21 : 2)); out.add("DM_VK_VRS_PASSES=" + s1Cover(sp, id)); }
+        if (vr > 0) out.add("DM_VK_VRS=" + vr);
         if ("mali".equals(BuildConfig.NX_FLAVOR) && id != null && id.startsWith("01")) out.addAll(maliDefaults(id));
         return out;
     }
@@ -257,16 +260,12 @@ final class GameDisplay {
         p.env.add("DM_VK_FSR=0");             // no second FSR from the window to the screen (no double upscale)
         p.env.add("DM_VK_PRESENT_NEAREST=0"); // the window reaches the screen by a plain bilinear scale
         if (vrs > 0) {
-            p.env.add("DM_VK_VRS_PATH=" + vrsPath);
-            p.env.add("DM_VK_VRS_COVERAGE=" + ("wide".equals(cover) ? "wide" : "light"));   // EVOLVED: 273 (vka_pso.c vrs_pipe_rate)
-            if ("khr607".equals(vrsPath)) { p.env.add("DM_VK_VRS=1"); p.env.add("DM_VK_VRS_RATE=" + (vrs == 1 ? 21 : 2)); }
-            else p.env.add("DM_VK_OOT_HOTPASS_VRS=" + vrs);
-            p.env.add("DM_VK_VRS_EXCLUDE_FS=" + VRS_FOG_FS);   // EVOLVED: 275 item 7 — never the fog
+            p.env.add("DM_VK_VRS=" + vrsIdx(vrs));
         }
         int[] s = scene(m, factor); p.crop = new int[]{m.w, m.h}; p.scene = s;
         p.note = "[nxlaunch] display: mode " + m.name + " (DM_OPMODE=" + m.op + " DM_GRAPHICS_SCALE=" + m.scale + ", window " + m.w + "x" + m.h + "), resolution " + factor + "x (scene "
                 + s[0] + "x" + s[1] + (palette ? ", overlay " + p.overlay : "") + (rs != null ? ", DM_RES_SCALE=" + factor : "") + "), upscaler " + UPSCALER_NAMES[u] + " (DM_VK_NDSR=" + NDSR[u] + ", DM_VK_FSR=0), VRS "
-                + VRS_NAMES[vrsIdx(vrs)] + (vrs > 0 ?" (" + vrsPath + ", coverage " + cover + ")" : "");
+                + VRS_NAMES[vrsIdx(vrs)];
         return p;
     }
 
@@ -276,10 +275,7 @@ final class GameDisplay {
     static String factor(SharedPreferences sp, String id) { String f = str(sp, K_FACTOR, id, defaultFactor(id)); for (String x : FACTORS) if (x.equals(f)) return f; return factorValue(f) > 1.0 ? "1" : "0.5"; }   // 341: 0.5x-1x only (an older 0.25x or above-1x choice clamps)
     static String upscaler(SharedPreferences sp, String id) { return str(sp, K_UPSCALER, id, "sgsr1"); }   // EVOLVED: 273 — SGSR 1 by default, as the official build
     static String cover(SharedPreferences sp, String id) { return "light"; }   // EVOLVED: 275 item 7 — Light only
-    static int vrs(SharedPreferences sp, String id) {   // 0 or 2 (275 item 7: an old Wide choice is Off)
-        if ("wide".equals(str(sp, K_COVER, id, "light"))) return 0;
-        return sp.getInt(gk(K_VRS, id), sp.getInt(K_VRS, 0)) > 0 ? 2 : 0;
-    }
+    static int vrs(SharedPreferences sp, String id) { return vrsIdx(sp.getInt(gk(K_VRS, id), sp.getInt(K_VRS, 0))); }   // 355: 0, 1 (2x1) or 2 (2x2)
     static String vrsPath(String id) { return "erick"; }   // the path with a measured result on Ocarina of Time (DM_VK_VRS_PATH; env.txt may say khr607)
     /** Who never chose gets Fidelity 30 (EVOLVED: 273: Handheld 720p at 1.0x; the 272 tests on the phone gave 20-33 ms of GPU there, Dock 0.67x 33-46 ms) */
     static String defaultMode(String id) { return HANDHELD; }
@@ -471,7 +467,7 @@ final class GameDisplay {
             r[0].value(modeNames[Math.max(0, java.util.Arrays.asList(modes).indexOf(sp.getString(p + K_MODE, HANDHELD)))]);
             r[1].value(sp.getString(p + K_FACTOR, "1") + "x");
             r[2].value(upn[Math.max(0, java.util.Arrays.asList(ups).indexOf(sp.getString(p + K_UPSCALER, "sgsr1")))]);
-            r[3].value(VRS_NAMES[vrsIdx(sp.getInt(p + K_VRS, 0))]);
+            r[3].value(vrsNames()[vrsIdx(sp.getInt(p + K_VRS, 0))]);
         };
         final String tMode = Tx.s(s1 ? R.string.defb_s1_mode : R.string.defb_s2_mode), tRes = Tx.s(s1 ? R.string.defb_s1_resolution : R.string.defb_s2_resolution);   // DEF-B B2: each panel's own row (SettingsSections)
         final String tUps = Tx.s(s1 ? R.string.defb_s1_upscaler : R.string.defb_s2_upscaler), tVrs = Tx.s(s1 ? R.string.defb_s1_vrs : R.string.defb_s2_vrs);
@@ -480,7 +476,7 @@ final class GameDisplay {
             choose(a, tRes, l, java.util.Arrays.asList(facs).indexOf(sp.getString(p + K_FACTOR, "1")), w -> { sp.edit().putString(p + K_FACTOR, facs[w]).apply(); show.run(); }); });
         r[2] = new Ui.Setting(a, "🔍", tUps, v -> choose(a, tUps, upn, java.util.Arrays.asList(ups).indexOf(sp.getString(p + K_UPSCALER, "sgsr1")),
                 w -> { sp.edit().putString(p + K_UPSCALER, ups[w]).apply(); show.run(); }));
-        r[3] = new Ui.Setting(a, "🧩", tVrs, v -> choose(a, tVrs, VRS_NAMES, vrsIdx(sp.getInt(p + K_VRS, 0)), w -> { sp.edit().putInt(p + K_VRS, vrsStore(w)).apply(); show.run(); }));
+        r[3] = new Ui.Setting(a, "🧩", tVrs, v -> choose(a, tVrs, vrsNames(), vrsIdx(sp.getInt(p + K_VRS, 0)), w -> { sp.edit().putInt(p + K_VRS, vrsStore(w)).apply(); show.run(); }));
         if (s1) r[3].note(Tx.s(R.string.ui_off_by_default) + s1VrsWarn() + ".");
         for (Ui.Setting s : r) { if (s1 && s == r[3]) continue; s.chevron(a); into.addView(s.view); }   // 316: no VRS for Switch 1 (s1Vrs)
         show.run();
@@ -515,9 +511,9 @@ final class GameDisplay {
                     .value(ln[lm]).chevron(a));
         }
         int vr = s1Vrs(sp, id);
-        if (vr >= 0) return;   // 316: no VRS row (s1Vrs)
-        picture.accept(new Ui.Setting(a, "🧩", titleVrs(), v -> choose(a, titleVrs(), VRS_NAMES, vrsIdx(vr), w -> { sp.edit().putInt(gk(K_VRS, id), vrsStore(w)).putString(gk(K_COVER, id), "light").commit(); done.run(); }))
-                .value(VRS_NAMES[vrsIdx(vr)]).note(Tx.s(R.string.ui_variable_rate_shading_by_pass_generic) + s1VrsWarn() + ".").chevron(a));
+        if (!vrsOffered(id)) return;
+        picture.accept(new Ui.Setting(a, "🧩", titleVrs(), v -> choose(a, titleVrs(), vrsNames(), vrsIdx(vr), w -> { sp.edit().putInt(gk(K_VRS, id), vrsStore(w)).commit(); done.run(); }))
+                .value(vrsNames()[vrsIdx(vr)]).note(vrsNote()).chevron(a));
     }
 
     /** 317: FSR sharpness (RCAS stops, GameUpscaler.SHARPS), the game's own: DM_VK_FSR_SHARP and DM_VK_NDSR_SHARP at the next start, on both consoles */
@@ -554,8 +550,8 @@ final class GameDisplay {
         ).value(UPSCALER_NAMES[upscalerIndex(upscaler(sp, id))]).chevron(a));
         sharpRow(a, id, picture, done);   // 317
         picture.accept(new Ui.Setting(a, "🧩", titleVrs(), v ->
-            choose(a, titleVrs(), VRS_NAMES, vrsIdx(vrs(sp, id)), w -> { sp.edit().putInt(gk(K_VRS, id), vrsStore(w)).putString(gk(K_COVER, id), "light").commit(); done.run(); })
-        ).value(VRS_NAMES[vrsIdx(vrs(sp, id))]).note(Tx.s(R.string.ui_variable_rate_shading_light_shades_the) + vrsPath(id) + " path). From the next start; without driver support the log says so and every pixel is shaded.").chevron(a));
+            choose(a, titleVrs(), vrsNames(), vrsIdx(vrs(sp, id)), w -> { sp.edit().putInt(gk(K_VRS, id), vrsStore(w)).commit(); done.run(); })
+        ).value(vrsNames()[vrsIdx(vrs(sp, id))]).note(vrsNote()).chevron(a));
     }
 
     /** Game settings › Picture: Mode, Resolution, Upscaler, VRS and the two profiles; done: redraw the page */

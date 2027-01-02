@@ -2805,7 +2805,37 @@ static uint32_t *read_indices(uint64_t addr, int itype, uint32_t count) {
 // The dynamic state the command buffer holds: each draw sets only what changed (the draw path set some 25 states a draw). Valid from the first draw of a submission until
 // something else binds a graphics pipeline with static state (the masked stencil clear: vka_dyn_invalidate) or the submission ends; every graphics pipeline of the draws has
 // the same dynamic states (vka_pso.c), so binding one keeps them, except a mesh pipeline, which has no topology or primitive restart (vka_draw resets DY.topo / DY.pr after one)
-static struct { int valid; VkPipeline pipe; VkViewport vp; VkRect2D sc; uint32_t cull, ff, topo, dt, dw, dc, dbt, stt, dbe, rd, pr, sop[8], smask[6], fbl; float db[3], bc[4]; } DY;   // PEANUTS: fbl: the feedback loop aspects (V.fb_loop)
+static struct { int valid; VkPipeline pipe; VkViewport vp; VkRect2D sc; uint32_t cull, ff, topo, dt, dw, dc, dbt, stt, dbe, rd, pr, sop[8], smask[6], fbl; float db[3], bc[4]; uint32_t coarse; } DY;   // PEANUTS: fbl: the feedback loop aspects (V.fb_loop)
+// DM_VK_VRS=1: one pixel shader run for two pixels side by side, 2: for 2x2, in depth tested draws to a colour target. Edges and depth keep every pixel, so thin geometry stays as
+// fine as the target; a shader that discards (cut-out leaves, hair cards), writes depth, the sample mask or memory in a way a repeat would change (vka_spv_pixel_cuts) runs for every pixel.
+// 355, the launcher's VRS choice, as in the Switch 2 engine (from Asterwake 2.0.5, GPL-3.0). 0 (default): only what the game asks for. While on, a line every 600 frames says how many draws took it and what kept the others out
+enum { CS_TAKEN, CS_TARGET, CS_DEPTH, CS_WRITES, CS_CUTS, CS_OTHER, CS_N };
+static int coarse_why(vka_shader *fs, const vka_dstate *d) {
+    if (!fs || !fs->e || !R.ncolor || !R.cf[0] || R.samples > 1) return CS_TARGET;
+    if (!DY.dt) return CS_DEPTH;
+    for (unsigned i = 0; i < fs->e->bind_count; i++) if (fs->b[i].kind == DMSH_VK_KIND_IMG || fs->b[i].kind == DMSH_VK_KIND_IMG_UBO || fs->b[i].kind == DMSH_VK_KIND_GMEM_LOG) return CS_WRITES;
+    int tests = (fs->e->flags & DMSH_VK_F_ALPHA_TEST) && (!d->color.alpha_func || d->color.alpha_func == NVN_ALPHA_FUNC_ALWAYS);   // the translator's own discard, which such a draw never takes
+    int cuts = vka_shader_pixel_cuts(fs);
+    return cuts <= tests ? CS_TAKEN : cuts == VKA_CUTS_WRITE ? CS_WRITES : cuts == VKA_CUTS_ALL ? CS_OTHER : CS_CUTS;
+}
+static unsigned coarse_surface(vka_shader *fs, const vka_dstate *d) {   // the replay thread's
+    int want = VKA_ENV("DM_VK_VRS", 0);
+    if (want <= 0) return 0;
+    uint64_t vka_frame(void); static uint64_t n[CS_N], from; uint64_t f = vka_frame();
+    if (f >= from + 600) {
+        if (from) VLOG("VRS %s, the last %llu frames: %llu draws took it; every pixel for: %llu without one plain colour target, %llu without a depth test, %llu whose shader writes memory, "
+                       "%llu that discards, %llu that writes depth or needs every sample", want == 1 ? "2x1" : "2x2", (unsigned long long)(f - from), (unsigned long long)n[CS_TAKEN], (unsigned long long)n[CS_TARGET],
+                       (unsigned long long)n[CS_DEPTH], (unsigned long long)n[CS_WRITES], (unsigned long long)n[CS_CUTS], (unsigned long long)n[CS_OTHER]);
+        memset(n, 0, sizeof n); from = f;
+    }
+    int why = coarse_why(fs, d); n[why]++;
+    return why != CS_TAKEN ? 0 : want == 1 ? 0x01 : 0x11;
+}
+static void set_coarse(unsigned c) {
+    VkExtent2D e = {1u << (c & 15), 1u << (c >> 4)};
+    const VkFragmentShadingRateCombinerOpKHR keep[2] = {VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR, VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR};
+    vk.vkCmdSetFragmentShadingRateKHR(g_cb, &e, keep);
+}
 #define DY_SET(f, val, call) do { if (!DY.valid || !g_dyn_filter || memcmp(&DY.f, &(val), sizeof DY.f)) { memcpy(&DY.f, &(val), sizeof DY.f); call; } } while (0)
 #define DY_SET1(f, val, call) do { uint32_t v_ = (val); if (!DY.valid || !g_dyn_filter || DY.f != v_) { DY.f = v_; call; } } while (0)
 // After a graphics pipeline bind the depth, stencil and depth bias states are set again at the draw, whatever the filter remembers (the vertex input state is handled the same way,
@@ -3776,6 +3806,7 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
     DY_SET1(rd, (uint32_t)(d->rast_discard != 0), vk.vkCmdSetRasterizerDiscardEnable(g_cb, DY.rd));
     DY_SET(bc, d->blend_color, vk.vkCmdSetBlendConstants(g_cb, d->blend_color));
     if (!DY.valid) vk.vkCmdSetLineWidth(g_cb, 1.0f);
+    if (V.shading_rate) { unsigned c = coarse_surface((vka_shader *)sh[1], d); DY_SET1(coarse, c, set_coarse(c)); }   // 355: DM_VK_VRS
     // PEANUTS begin: primitive restart only applies to strip/fan topologies in Vulkan
     int strip_or_fan = topo == VK_PRIMITIVE_TOPOLOGY_LINE_STRIP || topo == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP
                     || topo == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN || topo == VK_PRIMITIVE_TOPOLOGY_LINE_STRIP_WITH_ADJACENCY

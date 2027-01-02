@@ -160,7 +160,7 @@ public final class GameAreas {
     /** 298 item 3 (c, e): the areas only the Peanuts engine has (Switch 1): no row of theirs shows for a Switch 2 title, so their tiles do not show */
     public static final java.util.Set<String> S1_AREAS = new java.util.HashSet<>(Arrays.asList(AMIIBO, COMPANION));   // Mods & Cheats shows on both: the Switch 2 host reads mods' files and runs cheats too
     /** 298 item 3 (e): the rows of one console only, by English title (the other console's page never shows them) */
-    public static final java.util.Set<String> S2_ONLY = new java.util.HashSet<>(Arrays.asList("Performance 60", "Fidelity 30", "Low End 30", "VRS",   // 318: "Mode" shows on both consoles (GameDisplay.s1Rows has one for Switch 1)
+    public static final java.util.Set<String> S2_ONLY = new java.util.HashSet<>(Arrays.asList("Performance 60", "Fidelity 30", "Low End 30",   // 318: "Mode" shows on both consoles (GameDisplay.s1Rows has one for Switch 1)
            
             "Game upscaler (DLSS)", "Automatic mesh shaders", "Keep GPU clock up", "Occlusion", "Ground plants and stones", "Optimize the game's computes",
             "Two frames in flight at 60 (experimental)", "GPU clock floor", "Keep the CPU awake", "Memory use", "Draw distance", "Fog at the cut", "Foliage distance",

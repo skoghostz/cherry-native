@@ -29,6 +29,16 @@ static uint32_t lookup(uint64_t a, int *by_hint) {
     return a < end(sel) ? sel : 0;
 }
 
+// The same with the search vka_spv_gmem_short makes: it starts at the chunk's bounds when word 6's tag names the chunk; *steps: the steps it took
+static uint32_t bounded(uint64_t a, int *steps) {
+    uint32_t lo = (uint32_t)a, hi = (uint32_t)(a >> 32), chunk = hi << (32 - DMSH_GMEM_HINT_SHIFT) | lo >> DMSH_GMEM_HINT_SHIFT, slot = chunk & (N - 1);
+    uint32_t hint = w(slot, VKA_GMEM_HINT_WORD), b = w(slot, VKA_GMEM_BOUNDS_WORD), sel = 0, step = N / 2; int h; *steps = 0;
+    lookup(a, &h); if (h) return lookup(a, &h);
+    if (hint >> VKA_GMEM_INDEX_BITS == chunk && (b & VKA_GMEM_BOUNDS)) { sel = b & (N - 1); step = b >> VKA_GMEM_INDEX_BITS & (N - 1); }
+    do { uint32_t m = sel + step; CHECK(m < N, "the search leaves the table"); if (m < N && start(m) <= a) sel = m; step >>= 1; ++*steps; } while (step);
+    return a < end(sel) ? sel : 0;
+}
+
 static void make(const uint64_t *lo, const uint64_t *hi, int k, uint64_t sink) {
     memset(table, 0xff, sizeof table); memset(table, 0, DMSH_GMEM_MAP_ENTRY);
     memcpy(table + 24, &sink, 8);
@@ -67,6 +77,23 @@ int main(void) {
         uint32_t s = (uint32_t)vka_gmem_sink_at(raw);
         CHECK((s & (N - 1)) == 0, "sink %llx: its low word names entry %u", (unsigned long long)vka_gmem_sink_at(raw), s & (N - 1));
     }
+    // tables of pools of every size, touching or not, many to a chunk or many chunks to a pool: the short search finds what the whole one does, in few steps
+    long total = 0, took = 0; int most = 0; srand(5);
+    for (int round = 0; round < 60; round++) {
+        uint64_t at = (round & 1 ? 0x10000000ull : 0x6f00000000ull) + (uint64_t)(rand() % 512) * 4096; int k = 1 + rand() % POOLS, big = round % 6;
+        for (int i = 0; i < k; i++) {
+            if (rand() % 3) at += (uint64_t)(rand() % (big > 3 ? 3000 : 40)) * 4096;
+            if (round == 7 && i == k / 2) at += 17ull << 30;   // chunks that share their entry with others'
+            lo[i] = at; at += (uint64_t)(1 + rand() % (big == 0 ? 8 : big == 1 ? 600 : big == 2 ? 1500 : 5000)) * 4096; hi[i] = at;
+        }
+        make(lo, hi, k, sink); memcpy(&got, table + 24, 8); CHECK(got == sink, "round %d: the sink's words", round);
+        for (int q = 0; q < 6000; q++) {
+            int i = rand() % k, h, n; uint64_t a = q % 5 == 0 ? lo[i] : q % 5 == 1 ? lo[i] - 4 : q % 5 == 2 ? hi[i] : q % 5 == 3 ? hi[i] - 4 : lo[i] + ((uint64_t)rand() * 4) % (hi[i] - lo[i]);
+            uint32_t e = lookup(a, &h), b = bounded(a, &n); CHECK(e == b, "round %d, %llx: entry %u, the short search %u", round, (unsigned long long)a, e, b);
+            if (n) { total++; took += n; if (round != 7 && e && n > most) most = n; }
+        }
+    }
+    printf("t_android_gmem: short search %.2f steps of 13 (at most %d for an address in a pool)\n", (double)took / (double)total, most);
     if (fails) { printf("t_android_gmem: %d failures\n", fails); return 1; }
     printf("t_android_gmem: ok (%d addresses by hint, %d by search, %d pools)\n", hinted, searched, POOLS);
     return 0;

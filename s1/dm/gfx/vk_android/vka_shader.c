@@ -719,7 +719,17 @@ static uint32_t *lib_words(const vka_shlib *L, const dmsh_vk_entry *e, const dms
         if (o) { free(w); w = o; *nb = on * 4; }
         else if (e2[0]) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VRED("pixel shader %016llx: per-primitive inputs not made flat (%s): its pipelines are refused", (unsigned long long)e->key, e2); }
     }
+    if (w && e && e->stage == DMSH_VK_STAGE_FS && VKA_ENV("DM_VK_VRS", 0) > 0) { size_t on = 0; uint32_t *o = vka_spv_sample_zero(w, *nb / 4, &on); if (o) { free(w); w = o; *nb = on * 4; } }   // 355: so coarse shading can take it
     return w;
+}
+int vka_shader_pixel_cuts(vka_shader *s) {   // the replay thread only
+    if (!s->pixel_cuts) {
+        const dmsh_vk_module *m = vka_shlib_module(s->lib, s->e, DMSH_VK_MOD_BASE);
+        size_t nb = 0; char err[256] = ""; uint32_t *w = m ? lib_words(s->lib, s->e, m, &nb, err, sizeof err) : NULL;
+        s->pixel_cuts = (uint16_t)((w ? vka_spv_pixel_cuts(w, nb / 4) : VKA_CUTS_ALL) + 1);
+        free(w);
+    }
+    return s->pixel_cuts - 1;
 }
 // Turnip/A740 intermittently interpolates the Trails SC terrain normal sideways across 16-pixel squares. // PEANUTS (PR #164)
 // In a single-sample pass centroid still uses the pixel's only covered sample. Keep the output at the same location untouched.

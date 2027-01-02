@@ -43,3 +43,8 @@ static inline uint64_t vkps_serial(const vkps *t, uint32_t id) { return id < t->
 // such parts are done (fence first - 1). old, serial: the slot's image and the new one (0: the null view); first: the fence of the part that holds the new image's first
 // content (0: not known); done: the newest fence done. A slot that held the null view, or gets it, is written at once: it read 0 before or reads 0 after
 static inline int vkps_late(uint64_t old, uint64_t serial, uint64_t first, uint64_t done) { return old && serial && old != serial && first && done + 1 < first; }
+// The same for a texture that keeps its serial while its image or its finest level changes (a streamed texture whose pages the game mapped): v: the view the slot would get,
+// swap: the fence of the part that holds the new levels' content (0: none). Written at once, the parts before that one sampled levels still empty: black for a frame
+static inline int vkps_late_view(const vkps *t, uint32_t id, const void *v, uint64_t serial, uint64_t swap, uint64_t done) {
+    return id < t->n && v && t->e[id].v && t->e[id].v != v && serial && t->e[id].serial == serial && swap && done + 1 < swap;
+}

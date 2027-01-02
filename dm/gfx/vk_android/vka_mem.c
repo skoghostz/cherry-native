@@ -1591,7 +1591,7 @@ uint64_t nvn_sparse_gen(void);
 void mtl_pool_need(const void *addr, uint64_t len, const char *why);
 enum { VW_MAX = 512, VW_PIECES = 256, VW_GRAN = 65536, VW_ZERO = 1 << 20 };   // (350: Resident Evil 4 used all of 24 in its first gameplay frames)
 typedef struct { uint64_t v, n; VkDeviceMemory mem; VkDeviceSize moff; uint64_t uid; } vpiece;   // uid: the segment's (seg_t; 0: the zeroed memory)
-typedef struct { uint64_t lo, hi; VkBuffer buf; uint64_t sg, sp; int np, real, ready, wide, bad, idx; vpiece p[VW_PIECES]; uint64_t sh, size; int skipped, logged; } vwin;   // (real: the pieces of physical memory, np with the zero ones; sh, size, skipped: vw_plan)
+typedef struct { uint64_t lo, hi; VkBuffer buf; uint64_t sg, sp; int np, real, ready, wide, bad, idx; vpiece p[VW_PIECES]; uint64_t sh, size; int skipped, logged; uint64_t fsg, fsp; } vwin;   // (real: the pieces of physical memory, np with the zero ones; sh, size, skipped: vw_plan; fsg, fsp: sg and sp when its plan last failed)
 static vwin g_vw[VW_MAX]; static int g_nvw; static pthread_mutex_t g_vwmu = PTHREAD_MUTEX_INITIALIZER;
 static uint64_t vw_up(uint64_t n) { return (n + VW_GRAN - 1) & ~(uint64_t)(VW_GRAN - 1); }
 // The pieces of physical memory (each inside one segment) behind [lo, hi), by virtual address, merged where both the virtual and the memory offsets follow on; -1: a piece the granule
@@ -1731,11 +1731,13 @@ static int vw_fill(uint64_t lo, uint64_t hi, const vpiece *in, int n, vpiece *ou
 static int vw_sync(vwin *w) {
     uint64_t sg = atomic_load_explicit(&g_sg_gen, memory_order_acquire), sp = nvn_sparse_gen();   // (read before the pieces: a change while they are looked up makes the next call look again)
     if (w->ready && w->sg == sg && w->sp == sp) return 1;
+    if (w->fsg == sg && w->fsp == sp) return 0;   // (planned with these maps already: g_sg_gen starts at 1)
     vpiece pp[VW_PIECES], np[VW_PIECES]; char why[200]; int skipped = 0;
     int n = vw_phase_on() ? vw_plan(w, pp, VW_PIECES, &skipped, why, sizeof why) : vw_pieces(w->lo, w->hi, pp, VW_PIECES, why, sizeof why), real = n;
     uint64_t base = w->lo - w->sh;   // (the virtual address of the buffer's offset 0)
     if (n >= 0 && (n = vw_fill(base, base + w->size, pp, n, np, VW_PIECES)) < 0) snprintf(why, sizeof why, "more than %d pieces with its unmapped granules (%d of them memory)", VW_PIECES, real);
-    if (n < 0) { static _Atomic int k; if (atomic_fetch_add(&k, 1) < 6) VRED("virtual window %#llx+%#llx: %s: the range stays cut at its first run", (unsigned long long)w->lo, (unsigned long long)(w->hi - w->lo), why); return 0; }
+    if (n < 0) { w->fsg = sg; w->fsp = sp; static _Atomic int k; if (atomic_fetch_add(&k, 1) < 6) VRED("virtual window %#llx+%#llx: %s: the range stays cut at its first run", (unsigned long long)w->lo, (unsigned long long)(w->hi - w->lo), why); return 0; }
+    if (w->wide && !w->ready && (skipped || real <= 0)) return 0;   // (a new wide window that does not fit: nothing is queued for it, so vka_vwin_run can give its place back)
     for (int i = 0; i < w->np; i++) {
         int keep = 0; for (int j = 0; j < n && !keep; j++) keep = VW_SAME(w->p[i], np[j]);
         if (!keep) vks_buf_bind(w->buf, w->p[i].v - base, vw_up(w->p[i].n), VK_NULL_HANDLE, 0, 0);
@@ -1785,17 +1787,21 @@ uint64_t vka_vwin_run(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *
     // (from addr itself, a buffer 0x2a0c30 into its pool was refused on Turnip: "piece ... is 0x2a0c30 into its segment")
     uint64_t lo = addr & ~(uint64_t)(VW_GRAN - 1), hi = lo + vw_up(addr + len - lo), r = 0;
     pthread_mutex_lock(&g_vwmu);
-    // A window over whole 8 MiB steps first (wide): thousands of small vertex streams would each take one of the VW_MAX. One that cannot bind all its pieces, now or after a later
-    // change of the maps, is not used again (bad), and the range gets a window of its own
+    // A window over whole 8 MiB steps first (wide): thousands of small vertex streams would each take one of the VW_MAX. One that cannot bind all its pieces gives
+    // its place back if it is new, or is not used again after a later change of the maps (bad: its buffer may be in use), and the range gets a window of its own
     enum { VW_STEP = 8 << 20 };
+    static int given;   // wide windows whose place was given back: they count for the number up to which wide ones are tried, so a game whose steps do not fit stops trying
     vwin *w = NULL;
     for (int i = 0; i < g_nvw && !w; i++) if (!g_vw[i].bad && g_vw[i].lo <= addr && addr + len <= g_vw[i].hi) {
         w = &g_vw[i];
         if (w->wide && (!vw_sync(w) || w->skipped || w->real <= 0)) { w->bad = 1; w = NULL; }
     }
-    if (!w && g_nvw < VW_MAX / 2 && hi - lo <= VW_STEP && !vw_phase_at(lo, addr)) {
+    if (!w && g_nvw + given < VW_MAX / 2 && hi - lo <= VW_STEP && !vw_phase_at(lo, addr)) {
         uint64_t wl = lo & ~(uint64_t)(VW_STEP - 1), wh = (hi + VW_STEP - 1) & ~(uint64_t)(VW_STEP - 1);
-        if ((w = vw_new(wl, wh, 0))) { w->wide = 1; if (!vw_sync(w) || w->skipped || w->real <= 0) { w->bad = 1; w = NULL; } }
+        if ((w = vw_new(wl, wh, 0))) {
+            w->wide = 1;
+            if (!vw_sync(w)) { vk.vkDestroyBuffer(V.dev, w->buf, NULL); g_nvw--; given++; w = NULL; }
+        }
     }
     if (!w) {
         // DM_VK_VW_PHASE: the shift is the phase of addr's own memory, kept for the window's life; one the descriptor offset alignments do not divide is not taken (the offsets

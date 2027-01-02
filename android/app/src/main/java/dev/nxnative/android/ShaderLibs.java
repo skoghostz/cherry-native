@@ -721,6 +721,56 @@ final class ShaderLibs {
         return out;
     }
 
+    /**
+     * Adds to the profile's shader_facts.tsv the mesh and task programs' rows it lacks and the dump's split has. The translator refuses such a program without its row
+     * ("program without a mesh layout"), and the profiles made before the split wrote those rows have none: PRAGMATA's 539 mesh programs were all missing from the library,
+     * with holes in the scene (issue 13), though the split had just read every layout. Rows the profile has are kept, and the table stays sorted by key, as the split
+     * writes it. → the rows added. The table's digest is then no longer the one this APK was built with, so {@link #MESH_ADDED} marks the folder and
+     * {@link #noteAppInputs} writes the APK's digest beside the library's own: without it the finished library reads as one made from other tables
+     */
+    static int addMeshFacts(File profile, File split) throws IOException {
+        File to = new File(profile, "shader_facts.tsv"), from = new File(split, "shader_facts.tsv");
+        if (!to.isFile() || !from.isFile()) return 0;
+        List<String> head = new ArrayList<>();
+        java.util.TreeMap<String, String> rows = new java.util.TreeMap<>();
+        for (String l : Files.readAllLines(to.toPath(), StandardCharsets.UTF_8)) {
+            int tab = l.indexOf('\t');
+            if (l.startsWith("#")) head.add(l); else if (tab > 0) rows.put(l.substring(0, tab), l);
+        }
+        int added = 0;
+        for (String l : Files.readAllLines(from.toPath(), StandardCharsets.UTF_8)) {
+            int tab = l.indexOf('\t');
+            if (l.startsWith("#") || tab <= 0 || !l.contains("\"mesh\":")) continue;
+            if (rows.putIfAbsent(l.substring(0, tab), l) == null) added++;
+        }
+        if (added == 0) return 0;
+        StringBuilder b = new StringBuilder();
+        for (String l : head) b.append(l).append('\n');
+        for (String l : rows.values()) b.append(l).append('\n');
+        Files.write(new File(profile, MESH_ADDED).toPath(), new byte[0]);   // first: a run cut short still knows that the table may not be the app's
+        File tmp = new File(profile, "shader_facts.tsv.tmp");
+        Files.write(tmp.toPath(), b.toString().getBytes(StandardCharsets.UTF_8));
+        Files.move(tmp.toPath(), to.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        return added;
+    }
+
+    /** In a profile folder of the packer: its shader_facts.tsv has a dump's mesh rows besides the app's own ({@link #addMeshFacts}) */
+    static final String MESH_ADDED = "mesh_facts.added";
+    /** The row of a library's inputs.tsv with the digest of the app's own tables, when the library was made from them and a dump's mesh rows (Pack.libraryProblem) */
+    static final String APP_INPUTS = "app_inputs";
+
+    /** Adds the {@link #APP_INPUTS} row to the inputs.tsv of a library (its folder) made from a profile with added mesh rows; nothing for any other profile */
+    static void noteAppInputs(File profile, File libDir, String appInputs) throws IOException {
+        File f = new File(libDir, "inputs.tsv");
+        if (appInputs == null || !appInputs.matches("[0-9a-f]{12}") || !new File(profile, MESH_ADDED).isFile() || !f.isFile()) return;
+        StringBuilder b = new StringBuilder();
+        for (String l : Files.readAllLines(f.toPath(), StandardCharsets.UTF_8)) if (!l.startsWith(APP_INPUTS + "\t")) b.append(l).append('\n');
+        b.append(APP_INPUTS).append('\t').append(appInputs).append('\n');
+        File tmp = new File(libDir, "inputs.tsv.tmp");
+        Files.write(tmp.toPath(), b.toString().getBytes(StandardCharsets.UTF_8));
+        Files.move(tmp.toPath(), f.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+    }
+
     /** Whether a split's shader_map.tsv lists the shaders of the profile's: the same rows in the same order, comment lines left out ({@link #tableRows}) */
     static boolean sameMap(File profileMap, File splitMap) throws IOException { return tableRows(profileMap).equals(tableRows(splitMap)); }
 

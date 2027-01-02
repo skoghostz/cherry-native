@@ -2107,9 +2107,6 @@ static const char *const g_nops[] = {
     "nvnCommandBufferInsertDebugMarkerStatic",
     "nvnCommandBufferSetComputeWorkloadPriority",
     "nvnCommandBufferSetGraphicsWorkloadPriority",
-    "nvnCommandBufferBindShadingRateImage",
-    "nvnCommandBufferSetShadingRatePaletteMode",
-    "nvnCommandBufferShadingRateImagePalette",
 };
 __attribute__((constructor)) static void nvn_nops_register(void) {
     // Empty implementations overwrite the unimplemented stubs after the slot table is initialized; a misspelled name (not in main's name table) reports a failure and aborts at startup
@@ -3113,23 +3110,37 @@ NVN(nvnBufferInitialize, NVNboolean, NVNbuffer *buf, const NVNbufferBuilder *b) 
 }
 NVN(nvnBufferFinalize, void, NVNbuffer *buf) { ((buf_t *)buf)->magic = 0; }
 NVN(nvnBufferSetDebugLabel, void, NVNbuffer *buf, const char *s) { (void)buf; (void)s; }
-NVN(nvnBufferGetAddress, NVNbufferAddress, const NVNbuffer *buf) { if (!shp_skip(SHK_BUFOBJ, (uint64_t)(uintptr_t)(BF(buf)->pool->mem + BF(buf)->off), BF(buf)->size)) mtl_pool_need(BF(buf)->pool->mem + BF(buf)->off, BF(buf)->size, "a buffer's address"); return (NVNbufferAddress)(BF(buf)->pool->mem + BF(buf)->off); }   // (again here: a virtual pool's storage may have moved since the buffer was made)
+// A buffer whose nvnBufferInitialize was refused (its pool has no storage) has no pool, and a game that does not look at that answer asks for its address, its memory or its pool all
+// the same: Nintendo Switch Sports Resort then read the flags of a null pool (issue 34). No address, no mapping, one line. After 3Decker (Civilization VI, its report 1764)
+static int buf_no_pool(const NVNbuffer *buf, const char *fn) {
+    if (__builtin_expect(BF(buf)->pool != NULL, 1)) return 0;
+    static _Atomic int said;
+    if (!atomic_exchange(&said, 1)) LOG("[RED] %s: a buffer without a memory pool (its BufferInitialize was refused or never made): answered 0 (said once)", fn);
+    return 1;
+}
+static int pool_null(const NVNmemoryPool *p, const char *fn) {
+    if (__builtin_expect(p != NULL, 1)) return 0;
+    static _Atomic int said;
+    if (!atomic_exchange(&said, 1)) LOG("[RED] %s: a null memory pool: answered 0 (said once)", fn);
+    return 1;
+}
+NVN(nvnBufferGetAddress, NVNbufferAddress, const NVNbuffer *buf) { if (buf_no_pool(buf, "BufferGetAddress")) return 0; if (!shp_skip(SHK_BUFOBJ, (uint64_t)(uintptr_t)(BF(buf)->pool->mem + BF(buf)->off), BF(buf)->size)) mtl_pool_need(BF(buf)->pool->mem + BF(buf)->off, BF(buf)->size, "a buffer's address"); return (NVNbufferAddress)(BF(buf)->pool->mem + BF(buf)->off); }   // (again here: a virtual pool's storage may have moved since the buffer was made)
 // A buffer or pool the CPU has no access to (NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS) maps to NULL, as in NVN, though the host's storage is CPU memory: EA SPORTS FC 27's Frostbite
 // renderer takes a buffer's GPU address as GetAddress + (its data pointer − Map), with a null data pointer for such a buffer (OpcodeCopySubresource), so a real pointer made the
 // copy's destination address 0 (FATAL buffer copy address is in no memory pool)
-NVN(nvnBufferMap, void *, const NVNbuffer *buf) { uint8_t *base = pool_cpu_map(BF(buf)->pool); return base ? base + BF(buf)->off : NULL; }
+NVN(nvnBufferMap, void *, const NVNbuffer *buf) { if (buf_no_pool(buf, "BufferMap")) return NULL; uint8_t *base = pool_cpu_map(BF(buf)->pool); return base ? base + BF(buf)->off : NULL; }
 NVN(nvnBufferGetSize, size_t, const NVNbuffer *buf) { return (size_t)BF(buf)->size; }
 NVN(nvnBufferGetMemoryPool, NVNmemoryPool *, const NVNbuffer *buf) { return (NVNmemoryPool *)BF(buf)->pool; }
 NVN(nvnBufferGetMemoryOffset, ptrdiff_t, const NVNbuffer *buf) { return (ptrdiff_t)BF(buf)->off; }
 // Unified memory, but the host keeps its own copies of what the CPU wrote (textures mirrored from the storage), which learn of the write through the pool's flush tracking:
 // forwarded with the buffer's offset in its pool added
-NVN(nvnBufferFlushMappedRange, void, const NVNbuffer *buf, ptrdiff_t off, size_t n) { h_nvnMemoryPoolFlushMappedRange((const NVNmemoryPool *)BF(buf)->pool, BF(buf)->off + off, n); }
+NVN(nvnBufferFlushMappedRange, void, const NVNbuffer *buf, ptrdiff_t off, size_t n) { if (buf_no_pool(buf, "BufferFlushMappedRange")) return; h_nvnMemoryPoolFlushMappedRange((const NVNmemoryPool *)BF(buf)->pool, BF(buf)->off + off, n); }
 NVN(nvnBufferInvalidateMappedRange, void, const NVNbuffer *buf, ptrdiff_t off, size_t n) { (void)buf; (void)off; (void)n; }
 
 // Memory pool queries
-NVN(nvnMemoryPoolGetFlags, NVNmemoryPoolFlags, const NVNmemoryPool *p) { return (NVNmemoryPoolFlags)((const pool_t *)p)->flags; }
-NVN(nvnMemoryPoolMap, void *, const NVNmemoryPool *p) { return pool_cpu_map((const pool_t *)p); }   // NULL without CPU access (nvnBufferMap)
-NVN(nvnMemoryPoolGetSize, size_t, const NVNmemoryPool *p) { return (size_t)((const pool_t *)p)->size; }
+NVN(nvnMemoryPoolGetFlags, NVNmemoryPoolFlags, const NVNmemoryPool *p) { if (pool_null(p, "MemoryPoolGetFlags")) return (NVNmemoryPoolFlags)0; return (NVNmemoryPoolFlags)((const pool_t *)p)->flags; }
+NVN(nvnMemoryPoolMap, void *, const NVNmemoryPool *p) { if (pool_null(p, "MemoryPoolMap")) return NULL; return pool_cpu_map((const pool_t *)p); }   // NULL without CPU access (nvnBufferMap)
+NVN(nvnMemoryPoolGetSize, size_t, const NVNmemoryPool *p) { if (pool_null(p, "MemoryPoolGetSize")) return 0; return (size_t)((const pool_t *)p)->size; }
 NVN(nvnMemoryPoolInvalidateMappedRange, void, const NVNmemoryPool *p, ptrdiff_t off, size_t n) { (void)p; (void)off; (void)n; }
 NVN(nvnMemoryPoolSetDebugLabel, void, NVNmemoryPool *p, const char *s) { (void)p; (void)s; }
 // Debug labels: only for NVN debugging tools, unused by the host
@@ -3165,7 +3176,7 @@ typedef struct { const uint8_t *phys; uint64_t gen; } vpte;
 struct vpool { const pool_t *pool; uint8_t *base; uint64_t len, size, top; int nrun; struct { uint64_t lo, hi; } run[NVRUN]; vpte **pt; uint8_t *buffer_pages; };   // len: reserved; size: the pool's; top: highest mapped end so far (logged per 128 MB)
 static struct vpool **g_vp; static int g_nvp, g_cvp;   // the pools with a range of their own, under g_vp_mu
 static pthread_mutex_t g_vp_mu = PTHREAD_MUTEX_INITIALIZER;
-static _Atomic uint64_t g_vp_gen;   // bumped per mapping request
+static _Atomic uint64_t g_vp_gen;   // bumped per mapping request, and when a pool goes: another one can get its address range. 0 until the first such request, an unmap included (nvn_mtl.m takes 0 as: no page has two addresses)
 static struct vpool *vpool_of(const pool_t *o) { return o->vp; }
 static uint8_t *vpool_reserve(pool_t *o) {   // → the reserved range, or NULL
     if (!(o->flags & 0x200)) return NULL;
@@ -3195,6 +3206,7 @@ static uint8_t *vpool_reserve(pool_t *o) {   // → the reserved range, or NULL
 }
 static void vpool_drop(pool_t *o) {   // caller holds g_vp_mu
     struct vpool *v = o->vp; if (!v) return;
+    if (atomic_load(&g_vp_gen)) atomic_fetch_add(&g_vp_gen, 1);
     for (int k = 0; k < v->nrun; k++) mtl_pool_del(v->base + v->run[k].lo);
     munmap(v->base, v->len);
     for (uint64_t l = 0; l < (v->size + (2u << 20) - 1) >> 21; l++) free(v->pt[l]);
@@ -4045,6 +4057,17 @@ NVN(nvnCommandBufferSetDepthClamp, void, NVNcommandBuffer *c, uint32_t en) { REC
 // depth range drew everywhere. Breath of the Wild, Tears of the Kingdom and Pokémon Scarlet call it 23 to 67 times a frame, always off with (0, 1) on the routes upstream
 // measured. The Vulkan replay applies it where the device has depthBounds (vka_draw.c)
 NVN(nvnCommandBufferSetDepthBounds, void, NVNcommandBuffer *c, uint32_t en, float lo, float hi) { *REC(c, OP_DEPTH_BOUNDS, p_depth_bounds) = (p_depth_bounds){(en & 0xff) != 0, lo, hi}; }
+// Coarse shading (nvn_obj.h shading_st): no palette turns it off for the viewport
+NVN_NOPROTO(nvnCommandBufferShadingRateImagePalette, void, NVNcommandBuffer *c, int view, int n, const uint32_t *entry) {
+    if ((unsigned)view > 15 || (entry && (unsigned)n > 16)) { ONCE_LOG("[RED] ShadingRateImagePalette viewport %d, %d entries: ignored", view, n); return; }
+    p_rate_palette p = {(uint32_t)view, entry != NULL, {0x55555555, 0x55555555}};
+    if (entry) for (int i = 0; i < n; i++) p.rate[i >> 3] = (p.rate[i >> 3] & ~(15u << 4 * (i & 7))) | (entry[i] & 15) << 4 * (i & 7);
+    bind_state(c, BIND_RATE_PALETTE, &p, sizeof p);
+}
+NVN_NOPROTO(nvnCommandBufferSetShadingRatePaletteMode, void, NVNcommandBuffer *c, uint32_t mode) { bind_state(c, BIND_RATE_MODE, &mode, sizeof mode); }
+NVN_NOPROTO(nvnCommandBufferBindShadingRateImage, void, NVNcommandBuffer *c, const NVNtexture *t, const NVNtextureView *v) {
+    (void)v; uint32_t on = t != NULL; bind_state(c, BIND_RATE_IMAGE, &on, sizeof on);
+}
 // Absolum (FNA3D's NVN driver) keeps the lower-left window origin and sets viewport 0's swizzle every frame (NEGATIVE_Y: clip y negated, how a GL-heritage renderer flips its picture).
 // Ignored, its whole picture came out upside down. The replay applies it to the viewport (draw in nvn_mtl.m)
 NVN(nvnCommandBufferSetViewportSwizzles, void, NVNcommandBuffer *c, int first, int n, const NVNviewportSwizzle *s) {

@@ -265,7 +265,7 @@ final class Pack {
                     return "The pack's shader library (" + lib + ") cannot be read: " + e2.getMessage();
                 }
             }
-            if (inputs.equals(st.get("inputs"))) return null;
+            if (inputs.equals(st.get("inputs")) || inputs.equals(st.get(ShaderLibs.APP_INPUTS))) return null;   // the second: these tables and the dump's own mesh rows (ShaderLibs.addMeshFacts)
             // 350: a profile shipped without shader tables (shaderTotal 0; PackService.adoptSplitTables takes the dump's split tables as its own) has its digest baked
             // from the missing tables, which no library made from a dump can carry: Elden Ring's finished Prepare failed final validation ("previous pack retained").
             // Its library is current when its stamp names this game (the shaders step stamps it from the adopted tables)

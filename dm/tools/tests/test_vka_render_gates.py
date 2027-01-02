@@ -345,6 +345,7 @@ typedef struct {
     vka_bstate b; uint64_t s_tex[8], s_ssbo[8]; ds_st ds; uint32_t st_vmask[2], st_wmask[2], st_ref[2];
     poly_st poly; p_poly_offset po; int depth_clamp; p_depth_bounds dbnd; color_st color;
     float alpha_ref; ms_st ms; chmask_st chmask;
+    shading_st shading;
 } vka_dstate;
 #define DM_GAME_MESH_PREPASS_CUT {{0, 0, 0, 1}}
 #define VLOGQ(...) ((void)0)

@@ -121,3 +121,8 @@ size_t vka_spv_drop_nonuniform(uint32_t *w, size_t nw);
 uint32_t *vka_spv_i64_ptr(const uint32_t *w, size_t nw, size_t *out_nw, int *sites, char *err, size_t errn);
 // Remove the translator's unused trailing CullDistance from per-vertex blocks in place. Returns the new word count, unchanged if it may be read or written.
 size_t vka_spv_trim_cull(uint32_t *w, size_t nw);
+// What must run once a pixel in a pixel module: its discards (a cut-out's edge), VKA_CUTS_WRITE when it writes memory other than by a minimum, maximum, and / or (one run or four leave the
+// same), VKA_CUTS_ALL when it writes depth, reads the sample or its mask, or is no module (Asterwake 2.0.5, GPL-3.0)
+enum { VKA_CUTS_WRITE = 254, VKA_CUTS_ALL = 255 };
+int vka_spv_pixel_cuts(const uint32_t *w, size_t nw);
+uint32_t *vka_spv_sample_zero(const uint32_t *w, size_t nw, size_t *out_nw);   // the sample number read as 0 (vka_spvpatch.c)

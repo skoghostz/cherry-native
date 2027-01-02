@@ -104,7 +104,7 @@ public final class SettingsSections {
                 sec(t, c, "graphics", "defb_sec_graphics", "Graphics", "driver", "defb_line_s2_graphics", "Every Switch 2 game's defaults. A game's own settings come first.",
                         g("defb_grp_driver", "Driver", s2("common_gpu_driver", "GPU driver", "driver", "gpu_driver"), s2("defb_s2_import_driver", "Import a GPU driver", "driver")),
                         g("defb_grp_picture", "Picture", s2("defb_s2_mode", "Mode", "game", "op_mode"), s2("defb_s2_resolution", "Resolution", "search", "res_factor"),
-                                s2("defb_s2_upscaler", "Upscaler", "search", "upscaler"), s2("defb_s2_vrs", "VRS", "gauge", "vrs_rate"),
+                                s2("defb_s2_upscaler", "Upscaler", "search", "upscaler"), s2("defb_s2_vrs", "VRS", "gauge", "vrs_mode"),
                                 s2("common_fsr_sharpness", "FSR sharpness", "search", "present_fsr_sharp", "ndsr_sharp"), s2("common_dynamic_resolution", "Dynamic resolution", "gauge", "drs2"),
                                 s2("common_display", "Display", "screen-landscape", "stretch"), s2("common_picture_size", "Picture size", "screen-landscape", "picture_size")),
                         g("defb_grp_speed", "Speed", s2("common_frame_rate_cap", "Frame rate cap", "gauge", "fps_cap"), s2("settings_frame_generation", "Frame generation", "gauge"),

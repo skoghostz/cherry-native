@@ -1529,6 +1529,10 @@
     <string name="gd_fid30_warn" formatted="false">Precise occlusion: a more faithful picture; it may sit between 26 and 28 FPS in the heaviest areas.</string>
     <string name="gd_low30_line" formatted="false">For weaker phones or phones with 8 GB of RAM. 30 FPS at the lowest cost.</string>
     <string name="gd_low30_note" formatted="false">Handheld 0.5x FSR1, mesh off, 30 fps, distance 80 (automatic), foliage 25%, clock floor automatic, Low End memory.</string>
+    <string name="gd_vrs_off">Off</string>
+    <string name="gd_vrs_light">Light (2x1)</string>
+    <string name="gd_vrs_strong">Strong (2x2)</string>
+    <string name="gd_vrs_note">Shades surfaces once for 2 or 4 pixels; edges and cut-out leaves keep every pixel. Helps where the graphics chip is the limit, and softens textures. Needs driver support: Turnip on Adreno 7xx and 8xx, or a recent stock driver. From the next start.</string>
     <string name="gd_perf60_msg" formatted="false">Handheld 0.5x FSR1, VRS Light, mesh off, 60 fps, distance 100, foliage 25%, reduced plants, two frames in flight.\n\n</string>
     <string name="gs_experimental" formatted="false">Experimental optimizations</string>
     <string name="gs_experimental_info" formatted="false">Off by default. They apply at the next start; each row is a host switch (DM_VK_*).</string>

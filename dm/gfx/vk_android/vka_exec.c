@@ -1146,10 +1146,11 @@ void vka_part_split(void) { if (g_cb) chunk(); }   // the work recorded so far g
 static inline void chunk_check(void) {
     // DM_VK_PASS_DRAWS=n (live; default 512 on PanVK, else 0 = off): a pass ends after n draws and opens again, also when no part is left. A tiler keeps a whole pass's
     // geometry in its heap until the pass ends, and a driver that cannot flush it halfway loses the device when the heap is full (issue 17: Mali-G720, 3,419 draws). Not a
-    // target of 16M pixels or more, whose store and load cost more
+    // colour target of 16M pixels or more, whose store and load cost more; a depth-only pass of that size is cut too: a 12288x12288 shadow atlas is where the same phone's
+    // heap filled up (issue 17)
     static int panvk = -1; if (panvk < 0) panvk = V.driver_id == VK_DRIVER_ID_MESA_PANVK;
     int gs = vka_gp_split(), pd = gs > 0 ? 0 : VKA_ENV("DM_VK_PASS_DRAWS", panvk ? 512 : 0);
-    if (pd > 0 && g_cb && vka_rp_open_for(&S.rt, S.has_rt)) { uint32_t w = 0, h = 0; vka_rp_depth(&w, &h); if ((uint64_t)w * h < (16ull << 20)) gs = pd; }
+    if (pd > 0 && g_cb && vka_rp_open_for(&S.rt, S.has_rt)) { uint32_t w = 0, h = 0; vka_rp_depth(&w, &h); if ((uint64_t)w * h < (16ull << 20) || (S.has_rt && S.rt.n <= 0)) gs = pd; }
     // DM_VK_GPUPROF_SPLIT (vka_gprof.c): in the profiled frame a pass ends after every gs draws and opens again at the next one, with no new part
     if (gs > 0 && g_cb) {   // nd: draws in the open pass; ob: the draw about to come opens a pass (none open over its targets, or this split ended it)
         static uint64_t rp; static uint32_t nd; static int ob;

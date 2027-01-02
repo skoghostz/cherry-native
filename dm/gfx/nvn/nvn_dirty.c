@@ -505,8 +505,9 @@ int nvn_dirty_bounds_since(const void *span, const void *addr, size_t len, uint6
     if (!r) return 1;
     if (stamp < atomic_load_explicit(&r->born, memory_order_relaxed)) return 1;   // all of it: checked before this pool was registered over the memory (born)
     uintptr_t p = (a - r->base) >> g_shift, q = (a + len - 1 - r->base) >> g_shift, f = UINTPTR_MAX, l = 0;
-    for (uintptr_t i = p; i <= q; i++) if (atomic_load(&r->gen[i]) > stamp) { if (f == UINTPTR_MAX) f = i; l = i; }
+    for (uintptr_t i = p; i <= q; i++) if (atomic_load(&r->gen[i]) > stamp) { f = i; break; }
     if (f == UINTPTR_MAX) return 0;
+    for (l = q; l > f && atomic_load(&r->gen[l]) <= stamp; l--) {}   // from the end back: a texture written whole answers at its last page (Asterwake fc4c698e)
     uintptr_t b0 = r->base + (f << g_shift), b1 = r->base + ((l + 1) << g_shift);
     *lo = b0 > a ? b0 - a : 0; *hi = b1 - a < len ? b1 - a : len;
     return 1;

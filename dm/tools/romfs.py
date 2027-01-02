@@ -251,7 +251,11 @@ def scandir(path):
 
 
 def walk(top, topdown=True, onerror=None, followlinks=False):
-    if not _resolve(top):
+    try: resolved = _resolve(top)
+    except OSError as error:   # a folder the image does not have is an empty walk, as os.walk's (EA SPORTS FC 27's Data/NX: the split stopped there, issue 74)
+        if onerror: onerror(error)
+        return
+    if not resolved:
         yield from _os.walk(top, topdown=topdown, onerror=onerror, followlinks=followlinks); return
     def visit(path):
         try:

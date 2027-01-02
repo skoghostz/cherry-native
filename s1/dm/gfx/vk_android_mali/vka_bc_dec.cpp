@@ -122,7 +122,7 @@ extern "C" int vka_bc_decode(int nvn_format, const uint8_t *src, uint8_t *dst, u
             dst[i * 4 + 0] = v;
             dst[i * 4 + 1] = 0;
             dst[i * 4 + 2] = 0;
-            dst[i * 4 + 3] = 255;
+            dst[i * 4 + 3] = is_signed ? 127 : 255;   // CHERRY (#71): 1.0 in RGBA8_SNORM
         }
     } else if (is_bc5) {
         std::vector<uint8_t> narrow(pixels * 2, 0);
@@ -139,7 +139,7 @@ extern "C" int vka_bc_decode(int nvn_format, const uint8_t *src, uint8_t *dst, u
             dst[i * 4 + 0] = narrow[i * 2 + 0];
             dst[i * 4 + 1] = narrow[i * 2 + 1];
             dst[i * 4 + 2] = 0;
-            dst[i * 4 + 3] = 255;
+            dst[i * 4 + 3] = is_signed ? 127 : 255;
         }
     } else if (is_bc6) {
         for (uint32_t by = 0; by < grid_h; ++by) {

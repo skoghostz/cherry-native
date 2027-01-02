@@ -1047,6 +1047,14 @@ public final class PackService extends Service {
                 }
                 String bad = j.tryAnyway() ? null : splitMatchesProfile(j, split);
                 if (bad != null) return bad;
+                if (!engine.simulated()) {
+                    try {
+                        int mesh = ShaderLibs.addMeshFacts(new File(PackNative.repo(), "dm/games/" + j.titleId()), split);
+                        if (mesh > 0) Log.i(TAG, "shaders: " + mesh + " mesh program layouts taken from this dump's split, which the profile lacks");
+                    } catch (IOException e) {
+                        return "cannot keep the dump's mesh program layouts: " + e.getMessage();
+                    }
+                }
                 tool = engine.simulated() ? "dm/gfx/tools/vk_android_build.py" : "dm/peanuts/reuse/shader_reuse.py";   // PEANUTS: vk_android_build.py run by a wrapper that keeps the older library's shaders whose translation is the same (issue #120)
                 argv = new String[] {"--target", "vulkan", new File(split, "pkg").getPath(), lib.getPath()};
                 // a profile with a selected set (shader_seen.tsv): only its keys, with their paired pixel shaders, as the Mac's selected build (android/SHADERS.md "Selected shaders")
@@ -1108,6 +1116,13 @@ public final class PackService extends Service {
                         return why;
                     }
                     return "interrupted";   // work() sets this step pending and goes on with the first step not done
+                }
+                try {
+                    Profile own = Profile.of(j.titleId());
+                    if (!engine.simulated() && own != null) ShaderLibs.noteAppInputs(new File(PackNative.repo(), "dm/games/" + j.titleId()),
+                            new File(j.shaderCache(), "v-" + dev.nxnative.android.Chains.VK()), own.shaderInputs);
+                } catch (IOException e) {
+                    return "cannot write the shader library's inputs.tsv: " + e.getMessage();
                 }
                 tool = "scripts/pack_android.py";
                 argv = new String[] {dump.getPath(), "--version", v, "--out", pack.getPath(), "--shader-cache", j.shaderCache().getPath(), "--keep-code", "-j", "1", "--in-process",

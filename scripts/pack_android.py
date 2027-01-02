@@ -606,7 +606,7 @@ def lib_stamp(lib_dir):
 def library_current(lib_dir, g):
     """True when lib_dir holds a finished full library of this game and its profile's current inputs"""
     st = lib_stamp(lib_dir)
-    return (lib_dir / VK_LIB).is_file() and st.get('game') == g.id and st.get('inputs') == dmsh_chain.inputs(g)
+    return (lib_dir / VK_LIB).is_file() and st.get('game') == g.id and dmsh_chain.inputs(g) in (st.get('inputs'), st.get('app_inputs'))   # app_inputs: the app's tables, to which the phone's Prepare added the dump's mesh rows (ShaderLibs.noteAppInputs)
 
 
 def map_keys(path):

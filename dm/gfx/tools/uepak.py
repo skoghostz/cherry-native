@@ -650,10 +650,16 @@ def lz4_raw(b, k, where):
     if k > LZ4_RATIO * len(b): raise ValueError(f'{where}: an LZ4 block of {len(b):#x} bytes cannot hold {k:#x}')
     return k
 
+def lz4_refused(data):
+    """Whether the block's first sequence already rules it out: a match before any literal, or one that reaches in front of the output. A blind scan asks for millions of
+    rows of ordinary data, and the decoder makes an output buffer of the row's supposed size (up to 256 MiB) before it looks at them"""
+    n = data[0] >> 4 if len(data) else 15
+    return n < 4 and len(data) >= n + 3 and int.from_bytes(data[n + 1:n + 3], 'little') > n
+
 def lz4_shader(data, raw, *, nvn2):
     """A size-checked block holding a supported Unreal shader record."""
     import lz4.block
-    if raw > LZ4_RATIO * len(data): return None
+    if raw > LZ4_RATIO * len(data) or lz4_refused(data): return None
     try: record = lz4.block.decompress(data, uncompressed_size=raw)
     except (lz4.block.LZ4BlockError, OverflowError): return None
     if len(record) == raw and (record.startswith(b'LSLG') or nvn2 and sage_record(record)): return record
@@ -1314,17 +1320,25 @@ OODLE_BLOCK = re.compile(b'\x8c[\x06\x0a\x0b\x0c]')   # the first bytes of a str
 # counts. Jump over the code bytes once a complete table has been recognized.
 SHADER_COUNT = re.compile(rb'(?!\0{4})..[\x00-\x10]\x00', re.DOTALL)
 
+def shader_counts(d, pos, anchored):
+    """The places of d from pos where a table's second count can stand, in order. Ordinary export data is full of small numbers (1.5 million candidates in 12 MB), and each one
+    cost a search and a comparison in Python: most of a Prepare of Stellar Blade (issue 13). Unless the table may be the anchored one, whose damage is reported, the first row's
+    length must follow the count, not 0 and inside d: its high bytes are 0. A match takes no bytes, so places one byte apart are all seen"""
+    top = min(4, (len(d).bit_length() + 7) // 8)
+    row = b'' if anchored else rb'(?!\0{4})' + b'.' * top + rb'\0' * (4 - top)
+    for m in re.compile(rb'(?=(?!\0{4})(..[\x00-\x10]\x00)' + row + b')', re.DOTALL).finditer(d, pos): yield m.start(), m[1]
+
 def shader_map_entries(d, proved=None, start=0, *, declared=None):
     """FShaderMapResourceCode: two equal counts around the hashes, then
     {length, code, raw size, frequency} rows. proved(rows) checks the readable prefix.
     A rejected candidate may contain a real table."""
     out, pos = [], start + 24
-    while match := SHADER_COUNT.search(d, pos):
-        at = match.start()
-        pos = at + 1
-        count = int.from_bytes(match[0], 'little')
+    for at, word in shader_counts(d, pos, declared in ('shader', 'global')):
+        if at < pos: continue   # inside a table taken already
+        count = int.from_bytes(word, 'little')
         first = at - 20 * count - 4
-        if count > 1 << 20 or first < start or d[first:first + 4] != match[0]: continue
+        if first < start or count > 1 << 20 or d[first:first + 4] != word: continue
+        pos = at + 1
         rows, p = [], at + 4
         for _ in range(count):
             if p + 4 > len(d): break

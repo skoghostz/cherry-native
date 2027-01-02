@@ -236,6 +236,10 @@ static int init_once(void) {
     VkPhysicalDeviceDriverProperties pdr0 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
     VkPhysicalDeviceProperties2 pp0 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &pdr0};
     vk.vkGetPhysicalDeviceProperties2(V.pd, &pp0);
+    // Asterwake b7f8a738. Only NVN2 has coarse shading: other games' pipelines stay as they were. Turnip's compiled shaders do not depend on the added dynamic state, so saved
+    // ones stay valid; on other drivers that and the gain are unmeasured
+    int x_rate = vka_nvn2() && VKA_ENV("DM_VK_SHADING_RATE", pdr0.driverID == VK_DRIVER_ID_MESA_TURNIP || VKA_ENV("DM_VK_VRS", 0) > 0) && has_ext(de, nde, VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME);
+    if (x_rate) dext[ndext++] = VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME;
     int merge = pdr0.driverID == VK_DRIVER_ID_MESA_TURNIP && VKA_ENV("DM_VK_HOLD_COMPUTE_DEVICE", 1) && has_ext(de, nde, VK_KHR_MAINTENANCE_8_EXTENSION_NAME);
     if (merge) dext[ndext++] = VK_KHR_MAINTENANCE_8_EXTENSION_NAME;
     const char *emu_env = getenv("DM_VK_MESH_EMU");   // (=0 there: no compute path, so Turnip keeps the extension)
@@ -340,6 +344,8 @@ static int init_once(void) {
     void *chain = placed ? &fmp : NULL;
 #define LINK(on, st) if (on) { (st).pNext = chain; chain = &(st); }
     static struct { VkStructureType sType; void *pNext; VkBool32 queuePerfHint; } fph = {(VkStructureType)1000302001};   // VkPhysicalDeviceQueuePerfHintFeaturesQCOM (not in the NDK's headers yet)
+    static VkPhysicalDeviceFragmentShadingRateFeaturesKHR frate = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_FEATURES_KHR};
+    LINK(x_rate, frate)
     LINK(x_image64, fimage64) LINK(merge, f8) LINK(x_vin, fvin) LINK(x_rob, frob) LINK(x_i8, fi8) LINK(x_div, fdiv) LINK(x_ph, fph) LINK(x_gpl, fgpl) LINK(x_mesh, fmesh) LINK(x_fault, ffault) LINK(x_cr, fcr) LINK(x_tba, ftba) LINK(x_cderiv, fcd) LINK(x_bary, fbary)
 #undef LINK
     static VkPhysicalDeviceVulkan13Features f13 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
@@ -348,6 +354,7 @@ static int init_once(void) {
     static VkPhysicalDeviceVulkan11Features f11 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, .pNext = &f12};
     static VkPhysicalDeviceFeatures2 f2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &f11};
     vk.vkGetPhysicalDeviceFeatures2(V.pd, &f2);
+    V.shading_rate = x_rate && frate.pipelineFragmentShadingRate; frate.primitiveFragmentShadingRate = frate.attachmentFragmentShadingRate = VK_FALSE;
     V.bary = x_bary && fbary.fragmentShaderBarycentric;   // 350: without them, pixel shaders that read them are rewritten at load (vka_shader.c bary_flatten)
     if (!V.bary) VLOG("fragment shader barycentrics: %s (shaders that read them get the interpolated attribute: vka_spv_bary_flatten)", x_bary ? "the feature is off" : "not in this driver");
     else VLOG("fragment shader barycentrics: %s on", x_bary);
@@ -393,6 +400,8 @@ static int init_once(void) {
 #define D(f) vk.f = (PFN_##f)vk.vkGetDeviceProcAddr(V.dev, #f);
     VKA_DEVICE_FNS(D)
 #undef D
+    V.shading_rate = V.shading_rate && vk.vkCmdSetFragmentShadingRateKHR;
+    if (VKA_ENV("DM_VK_VRS", 0) > 0 && !V.shading_rate) VRED("VRS asked for, and this driver has no variable rate shading (VK_KHR_fragment_shading_rate): every pixel is shaded");
     void vka_hostmem_install(void); vka_hostmem_install();   // the live objects counted (vka_hostmem.c): first, so the wrappers below call through it
     if (!vk.vkMapMemory2KHR) vk.vkMapMemory2KHR = (PFN_vkMapMemory2KHR)vk.vkGetDeviceProcAddr(V.dev, "vkMapMemory2");   // core in 1.4
     if (!vk.vkUnmapMemory2KHR) vk.vkUnmapMemory2KHR = (PFN_vkUnmapMemory2KHR)vk.vkGetDeviceProcAddr(V.dev, "vkUnmapMemory2");

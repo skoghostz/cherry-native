@@ -168,7 +168,9 @@ static int fmt_of_slow(int nf, vka_fmt *o) {
                     VLOG("Mali: BC6H format %#x mapped to RGBA16_SFLOAT with software/compute decompression fallback", nf);
                 return 1;
             }
-            if ((nf == 0x4A || nf == 0x4C) && VKA_ENV("DM_VK_MALI_BC_DECODE", 0) != 0 &&
+            // CHERRY (#71): signed BC4 / BC5 whichever decoder runs. The CPU one (the default) had them in RGBA8_UNORM, where a signed byte below zero reads as a value
+            // above one half: normal maps with hard patches of light (Mario Kart 8 Deluxe's characters and karts)
+            if ((nf == 0x4A || nf == 0x4C) &&
                 (feats(VK_FORMAT_R8G8B8A8_SNORM) & (VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT)) ==
                     (VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT)) {
                 *o = (vka_fmt){VK_FORMAT_R8G8B8A8_SNORM, VK_FORMAT_R8G8B8A8_SNORM, 0, 0, 4, 1, 1};

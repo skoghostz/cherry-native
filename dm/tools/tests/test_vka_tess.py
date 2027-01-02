@@ -30,7 +30,7 @@ class PatchPipelines(unittest.TestCase):
 typedef struct { int32_t patch_size; p_prim_restart restart; } vka_dstate;
 typedef struct { uint64_t key; dmsh_vk_entry *e; vka_shlib *lib; } vka_shader;
 typedef struct { VkPipelineLayout layout; VkDescriptorSetLayout set0; } vka_layout;
-static struct { int tess, depth_bounds, depth_clamp; VkPhysicalDeviceProperties props; } V;
+static struct { int shading_rate, tess, depth_bounds, depth_clamp; VkPhysicalDeviceProperties props; } V;
 static int enabled = 1, nvn2, warnings;
 #define VKA_ENV(name, def) (assert(!strcmp(name, "DM_VK_TESS") && (def) == 1), enabled)
 #define VRED_ONCE(...) do { static int seen; if (!seen++) warnings++; } while (0)

@@ -3112,6 +3112,10 @@ def oodle(comp, n):
     if s is None: oodle_red(comp, n, gone)
     return s
 
+def krak_refuses(head):
+    """Whether the decoder in use is the standalone one and refuses a stream that starts with these bytes (_KrakService.request answers None): asked before the stream is copied"""
+    return bool(_OODLE) and isinstance(_OODLE[0], _KrakService) and not _OODLE[0].gone and not _KrakService.header(head)
+
 def oodle_supposed(comp, n):
     """A stream a blind scan only supposes (uepak.shader_map_entries): None when the decoder refuses it, or main has no decoder to refuse it (hle_oodle.c lzd_find: OCTOPATH TRAVELER's Unreal 4.18 links no
     Oodle, desktop probe). Prepare requires a live reply for a credible candidate; a service exit leaves its contents unknown"""
@@ -3450,8 +3454,10 @@ def ue_inline_shaders(d, label, out, kind='other', offset=0, *, oodle_inline=Fal
         decoder_available = _OODLE is not None or (os.environ.get('DM_OODLE_HOST') and os.environ.get('DM_OODLE_MODULES'))
     def record(row, *, probe=False):
         at, n, raw, _ = row
-        code = d[at:at + n]
-        if n == raw: return code
+        if n == raw: return d[at:at + n]
+        # Only the first bytes are copied until a check needs them all: a blind scan asks for millions of rows of ordinary data, each up to the rest of the
+        # package (Stellar Blade: 1.9 TB copied in three hours for 27 of 37 GB, issue 13)
+        code = d[at:at + min(n, 32)]
         oodle_header = bool(uepak.OODLE_BLOCK.match(code))
         required = not probe or (shader_file and oodle_header)
         # A 256 KiB Oodle fill block takes six bytes. Even the smaller 16 KiB
@@ -3461,12 +3467,14 @@ def ue_inline_shaders(d, label, out, kind='other', offset=0, *, oodle_inline=Fal
             return None
         if not oodle_header:
             if ZLIB_HEAD.match(code):
+                code = d[at:at + n]
                 try:
                     data = uepak.zlib_block(code, raw)
                     if len(data) == raw: return data
                 except zlib.error: pass
-            data = uepak.lz4_shader(code, raw, nvn2=True)
-            if data is not None: return data
+            if raw <= uepak.LZ4_RATIO * n and not uepak.lz4_refused(code):
+                with memoryview(d) as whole, whole[at:at + n] as block: data = uepak.lz4_shader(block, raw, nvn2=True)
+                if data is not None: return data
             if probe and not (declared and decoder_available): return unprobed
         elif probe and not declared and raw <= 0x40000 and n >= 5:
             # A single normal Kraken-family quantum consumes its three-byte size
@@ -3481,10 +3489,13 @@ def ue_inline_shaders(d, label, out, kind='other', offset=0, *, oodle_inline=Fal
         if not oodle_header and raw < 8 + 0x100 + NVN2_KEY_CTL: return None
         if sys.platform == 'android' and not (decoder_available or (_OOZ is not None and oodle_header)):
             red(f'{label}: possible compressed shader table at {offset + at:#x}, no recognized streaming decoder in main')
-        try: data = oodle_supposed(code, raw)
-        except DecoderServiceError as e:
-            first, nl, rest = str(e).partition('\n')
-            raise DecoderServiceError(f'{first} ({label}, shader row at {offset + at:#x}){nl}{rest}') from e
+        if krak_refuses(code): data = None
+        else:
+            if len(code) < n: code = d[at:at + n]
+            try: data = oodle_supposed(code, raw)
+            except DecoderServiceError as e:
+                first, nl, rest = str(e).partition('\n')
+                raise DecoderServiceError(f'{first} ({label}, shader row at {offset + at:#x}){nl}{rest}') from e
         if data is None and required:
             red(f'{label}: decoder refused shader at {offset + at:#x} ({n} stored bytes, {raw} expected)')
         return data

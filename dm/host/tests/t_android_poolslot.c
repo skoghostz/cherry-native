@@ -22,6 +22,11 @@ int main(void) {
     CHECK(vkps_late(11, 12, 100, 99) == 0 && vkps_late(11, 12, 100, 150) == 0, "every older part done: written at once");
     CHECK(vkps_late(0, 12, 100, 98) == 0 && vkps_late(11, 0, 100, 98) == 0, "from or to the null view: written at once");
     CHECK(vkps_late(11, 11, 100, 98) == 0 && vkps_late(11, 12, 0, 98) == 0, "the same image, or a first content not known: written at once");
+    // The same texture through another view (a streamed texture's finer levels)
+    CHECK(vkps_late_view(&t, 5, va, 11, 100, 98) == 1, "new levels filled in part 100 while part 99 is not done: put off");
+    CHECK(!vkps_late_view(&t, 5, va, 11, 100, 99) && !vkps_late_view(&t, 5, va, 11, 0, 98), "every older part done, or no new levels: written at once");
+    CHECK(!vkps_late_view(&t, 5, vb, 11, 100, 98) && !vkps_late_view(&t, 5, va, 12, 100, 98), "the view it holds, or another texture (vkps_late)");
+    CHECK(!vkps_late_view(&t, 6, va, 11, 100, 98) && !vkps_late_view(&t, 0x7fffffff, va, 11, 100, 98), "a slot that names nothing: written at once");
     uint64_t writes = t.writes, changes = t.changes;
     CHECK(!vkps_clear(&t, 4000000, &old) && !old, "unknown slot: no allocation or write");
     CHECK(vkps_clear(&t, 5, &old) && old == vb && !t.e[5].v && !t.e[5].serial, "clear a previously bound view");

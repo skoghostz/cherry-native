@@ -37,7 +37,7 @@ public final class Evolved273Test {
         String id = "0400486024DEC000", s = "@" + id;
         // a 272 player: a profile's FSR 1 (no manual mark) and their own mode, factor, VRS and cap
         var d = new HashMap<String, Object>(); d.put("res_migrated" + s, true); d.put("upscaler" + s, "fsr1"); d.put("op_mode" + s, "dock"); d.put("res_factor" + s, "0.75");
-        d.put("vrs_rate" + s, 2); d.put("fps_cap" + s, 60);
+        d.put("vrs_mode" + s, 2); d.put("fps_cap" + s, 60);
         SharedPreferences sp = prefs(d);
         check(GameDisplay.migrate(sp, id), "the 273 migration runs once on a 272 player");
         check(GameDisplay.upscaler(sp, id).equals("sgsr1"), "a profile's FSR 1 becomes SGSR 1");
@@ -54,7 +54,7 @@ public final class Evolved273Test {
         // the environment with the coverage
         Map<String, GameDisplay.Mode> ms = GameDisplay.modes("handheld=0/2/1280x720,dock=1/2/1920x1080");
         List<String> e = GameDisplay.plan(ms.get("handheld"), "0.5", "sgsr1", 2, "erick", "wide", true, true).env;
-        check(e.contains("DM_VK_VRS_COVERAGE=wide") && e.contains("DM_VK_OOT_HOTPASS_VRS=2") && e.contains("DM_VK_NDSR=4"), "Performance 60's lines: " + e);
+        check(e.contains("DM_VK_VRS=2") && e.contains("DM_VK_NDSR=4"), "Performance 60's lines: " + e);
         check(!GameDisplay.plan(ms.get("handheld"), "0.5", "sgsr1", 0, "erick", "wide", true, true).env.toString().contains("COVERAGE"), "VRS off: no coverage line");
         check(ms.get("dock").label().contains("heavy on Adreno 830") && !ms.get("handheld").label().contains("heavy"), "Dock warned as heavy");
         // Dock: its own overlays; labels from what the game drew; the requested-against-measured line

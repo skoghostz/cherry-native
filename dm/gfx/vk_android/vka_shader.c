@@ -440,8 +440,20 @@ static VkResult VKAPI_CALL csm_rl(VkDevice d, const VkShaderModuleCreateInfo *ci
 }
 // The outermost hook: every module the host makes is counted (vka_shader_mod_stats), a pixel module's twin with it as one
 static _Atomic uint64_t g_mod_made, g_mod_freed;
+// ---------- Compute shaders whose workgroups wait for one another (DM_VK_FAIR, vka_spv_fair) ----------
+// On by default for Turnip, the driver that reads the request; DM_VK_FAIR=0 leaves every module as it is. A patched module is a new pipeline to the driver
+static VkResult VKAPI_CALL csm_fair(VkDevice d, const VkShaderModuleCreateInfo *ci, const VkAllocationCallbacks *a, VkShaderModule *m) {
+    size_t on = 0; uint32_t *o = V.driver_id == VK_DRIVER_ID_MESA_TURNIP && VKA_ENV("DM_VK_FAIR", 1) && ci && ci->pCode ? vka_spv_fair(ci->pCode, ci->codeSize / 4, &on) : NULL;
+    if (!o) return csm_rl(d, ci, a, m);
+    static _Atomic uint64_t made;
+    uint64_t n = atomic_fetch_add(&made, 1) + 1;
+    if (!(n & (n - 1))) VLOGQ(shader, "fair scheduling: %llu compute modules wait on other workgroups and ask for it (DM_VK_FAIR=0 off)", (unsigned long long)n);
+    VkShaderModuleCreateInfo c2 = *ci; c2.codeSize = on * 4; c2.pCode = o;
+    VkResult r = csm_rl(d, &c2, a, m);
+    free(o); return r;
+}
 static VkResult VKAPI_CALL csm_pfb(VkDevice d, const VkShaderModuleCreateInfo *ci, const VkAllocationCallbacks *a, VkShaderModule *m) {
-    VkResult r = csm_rl(d, ci, a, m);
+    VkResult r = csm_fair(d, ci, a, m);
     if (!r && d == V.dev) atomic_fetch_add_explicit(&g_mod_made, 1, memory_order_relaxed);
     return r;
 }
@@ -607,6 +619,42 @@ static void kill_demote(uint64_t key, uint32_t **w, size_t *nb) {
     if (!o) { if (e[0]) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VRED("pixel shader %016llx: early discards not made demotions: %s", (unsigned long long)key, e); } return; }
     static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VLOG("pixel shader %016llx: %d early discard%s ahead of implicit derivatives made demotion%s to a helper invocation (DM_VK_KILL_DEMOTE=0: as built)",
                                                             (unsigned long long)key, ch, ch == 1 ? "" : "s", ch == 1 ? "" : "s");
+    free(*w); *w = o; *nb = on_ * 4;
+}
+static void shfl_up(uint64_t key, uint32_t stage, uint32_t **w, size_t *nb) {   // 355: vka_spv_shfl_up, every stage (a library of 354v2 to 355 reads the wrong lane in SHFL.UP)
+    size_t on_ = 0; int n_ = 0; char e[256] = ""; uint32_t *o = vka_spv_shfl_up(*w, *nb / 4, &on_, &n_, e, sizeof e);
+    if (!o) { if (e[0]) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VRED("%s shader %016llx: SHFL.UP as built: %s", stage_name(stage), (unsigned long long)key, e); } return; }
+    static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VLOG("%s shader %016llx: SHFL.UP reads the lane below again", stage_name(stage), (unsigned long long)key);
+    free(*w); *w = o; *nb = on_ * 4;
+}
+// 355: a pixel shader's warp operations made cheap on a wide subgroup (vka_spv_fs_warp): Resident Evil 4's materials shuffle 12 times a pixel for their derivatives and its occlusion
+// boxes elect one pixel per object before storing a constant; Mesa's ir3 runs each generic shuffle as a loop. DM_VK_FS_WARP=0 (restart): as built. Logged for the first few shaders
+static void fs_warp(uint64_t key, uint32_t **w, size_t *nb) {
+    if (!VKA_ENV("DM_VK_FS_WARP", 1)) return;
+    size_t on_ = 0; int xors = 0, once = 0; char e[256] = ""; uint32_t *o = vka_spv_fs_warp(*w, *nb / 4, &on_, &xors, &once, e, sizeof e);
+    if (!o) { if (e[0]) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VRED("pixel shader %016llx: warp operations as built: %s", (unsigned long long)key, e); } return; }
+    static _Atomic int n, m;
+    if (once) { if (atomic_fetch_add(&m, 1) < 8) VLOG("pixel shader %016llx: stores one constant per object: the election of one pixel dropped (DM_VK_FS_WARP=0: as built)", (unsigned long long)key); }
+    else if (atomic_fetch_add(&n, 1) < 8) VLOG("pixel shader %016llx: %d butterfly shuffle%s made native (DM_VK_FS_WARP=0: as built)", (unsigned long long)key, xors, xors == 1 ? "" : "s");
+    free(*w); *w = o; *nb = on_ * 4;
+}
+// 355: a vertex or pixel shader's raw global memory reads at one pointer share one lookup (vka_spv_gmem_group): Resident Evil 4's materials read 30 to 95 words of one instance, each with
+// its own test of the kept entry and its own search. DM_VK_GMEM_GROUP (restart): 1 on Mesa's Turnip, whose compiler the inlined searches cost most; 2 on every driver; 0 as built
+static void gmem_group(uint64_t key, uint32_t stage, uint32_t **w, size_t *nb) {
+    int on = VKA_ENV("DM_VK_GMEM_GROUP", 1);
+    if (!on || (on == 1 && V.driver_id != VK_DRIVER_ID_MESA_TURNIP)) return;
+    size_t on_ = 0; int reads = 0, groups = 0; char e[256] = ""; uint32_t *o = vka_spv_gmem_group(*w, *nb / 4, &on_, &reads, &groups, e, sizeof e);
+    if (!o) { if (e[0]) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VRED("%s shader %016llx: raw memory reads not grouped: %s", stage_name(stage), (unsigned long long)key, e); } return; }
+    static _Atomic int n; if (atomic_fetch_add(&n, 1) < 12) VLOG("%s shader %016llx: %d raw memory reads share %d lookup%s (DM_VK_GMEM_GROUP=0: as built)", stage_name(stage), (unsigned long long)key, reads, groups, groups == 1 ? "" : "s");
+    free(*w); *w = o; *nb = on_ * 4;
+}
+// 355: a raw pointer's pool is searched among those that touch its 2 MiB chunk, not the whole table (vka_spv_gmem_short), in every stage. DM_VK_GMEM_SHORT (restart): 1 on Adreno GPUs,
+// with Mesa's driver or Qualcomm's; 2 on every GPU; 0 as built
+static void gmem_short(uint64_t key, uint32_t stage, uint32_t **w, size_t *nb) {
+    int on = VKA_ENV("DM_VK_GMEM_SHORT", 1);
+    if (!on || (on == 1 && V.driver_id != VK_DRIVER_ID_MESA_TURNIP && V.driver_id != VK_DRIVER_ID_QUALCOMM_PROPRIETARY)) return;
+    size_t on_ = 0; int loops = 0; uint32_t *o = vka_spv_gmem_short(*w, *nb / 4, &on_, &loops); if (!o) return;
+    static _Atomic int n; if (atomic_fetch_add(&n, 1) < 4) VLOG("%s shader %016llx: %d memory pool search%s short (DM_VK_GMEM_SHORT=0: as built)", stage_name(stage), (unsigned long long)key, loops, loops == 1 ? "" : "es");
     free(*w); *w = o; *nb = on_ * 4;
 }
 // DM_VK_LOOP_GUARD (restart; default 1): compute shaders whose loops leave after a number of turns (vka_spv_loop_guard), so one that never ends costs its result and not the
@@ -1068,11 +1116,25 @@ static uint32_t *lib_words_ex(const vka_shlib *L, const dmsh_vk_entry *e, const 
         } else bary_flatten(e->key, e, &w, nb);   // 350: every module of a pixel shader, on a device without barycentrics (a library built before per_vertex_inputs)
     }
     if (w && e && e->stage == DMSH_VK_STAGE_FS) kill_demote(e->key, &w, nb);   // 350 (PR #965): early discards ahead of implicit derivatives made demotions, in every module of a pixel shader
+    if (w && e) shfl_up(e->key, e->stage, &w, nb);
+    if (w && e && e->stage == DMSH_VK_STAGE_FS) fs_warp(e->key, &w, nb);   // 355: butterfly shuffles native, a constant store's election dropped
+    if (w && e && (e->stage == DMSH_VK_STAGE_FS || e->stage == DMSH_VK_STAGE_VS)) gmem_group(e->key, e->stage, &w, nb);   // 355: one lookup for the reads at one pointer
+    if (w && e && e->stage == DMSH_VK_STAGE_FS && VKA_ENV("DM_VK_VRS", 0) > 0) { size_t on = 0; uint32_t *o = vka_spv_sample_zero(w, *nb / 4, &on); if (o) { free(w); w = o; *nb = on * 4; } }   // 355: so coarse shading can take it
+    if (w && e) gmem_short(e->key, e->stage, &w, nb);   // 355: the pool search starts at the chunk's bounds (after gmem_group, before loop_guard counts the loops' turns)
     if (w && e && e->stage == DMSH_VK_STAGE_CS) loop_guard(e->key, &w, nb);   // DM_VK_LOOP_GUARD: every module of a listed compute shader
     return w;
 }
 static uint32_t *lib_words(const vka_shlib *L, const dmsh_vk_entry *e, const dmsh_vk_module *m, size_t *nb, char *err, size_t errn) {
     return lib_words_ex(L, e, m, nb, err, errn, 0);
+}
+int vka_shader_pixel_cuts(vka_shader *s) {   // the replay thread only
+    if (!s->pixel_cuts) {
+        const dmsh_vk_module *m = vka_shlib_module(s->lib, s->e, DMSH_VK_MOD_BASE);
+        size_t nb = 0; char err[256] = ""; uint32_t *w = m ? lib_words(s->lib, s->e, m, &nb, err, sizeof err) : NULL;
+        s->pixel_cuts = (uint16_t)((w ? vka_spv_pixel_cuts(w, nb / 4) : VKA_CUTS_ALL) + 1);
+        free(w);
+    }
+    return s->pixel_cuts - 1;
 }
 // EVOLVED: 273 — the adapted module of a compute shader the driver refused (vka_pso.c cs_build, vka_csretry.h): the words of the module it refused as made for the device
 // (lib_words, prep_words), through SPIRV-Tools' --redundancy-elimination and --simplify-instructions (libdmspvopt.so, dm/gfx/vk_android/spvopt), validated for

@@ -3207,3 +3207,53 @@ uint32_t *vka_spv_tex_variant(const uint32_t *w, size_t nw, uint32_t base, uint6
     uint32_t *o = vka_spv_rect_norm(r ? r : w, rn, base, rect, scaled ? scale : 1.0f, out_nw, err, errn);
     free(r); return o;
 }
+// 355: coarse shading (DM_VK_VRS), as in the Switch 2 engine: what must run once a pixel (Asterwake 2.0.5, GPL-3.0), and the sample number read as 0
+int vka_spv_pixel_cuts(const uint32_t *w, size_t nw) {
+    enum { DepthReplacing = 12, ScInput = 1, ScOutput = 3, ScPrivate = 6, ScFunction = 7 }; int cuts = 0;
+    if (nw < 5 || w[0] != 0x07230203 || !w[3] || w[3] > nw) return VKA_CUTS_ALL;
+    uint8_t *own = calloc(w[3], 1);   // pointers to the invocation's own variables: a store through any other reaches memory
+    if (!own) return VKA_CUTS_ALL;
+    for (size_t i = 5; i < nw && cuts < VKA_CUTS_ALL;) {
+        uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
+        if (!len || i + len > nw) { cuts = VKA_CUTS_ALL; break; }
+        if (op == 252 || op == 4416 || op == 5380) cuts += cuts < VKA_CUTS_WRITE - 1;   // OpKill, OpTerminateInvocation, OpDemoteToHelperInvocation
+        else if (op == 16 && len >= 3 && w[i + 2] == DepthReplacing) cuts = VKA_CUTS_ALL;   // OpExecutionMode
+        else if (op == OpDecorate && len >= 4 && w[i + 2] == DecBuiltIn && w[i + 3] >= 18 && w[i + 3] <= 20) cuts = VKA_CUTS_ALL;   // SampleId, SamplePosition, SampleMask
+        else if (op == 32 && len == 4 && w[i + 1] < w[3]) own[w[i + 1]] = w[i + 2] == ScOutput || w[i + 2] == ScPrivate || w[i + 2] == ScFunction;   // OpTypePointer
+        else if (op == 55 && len == 3 && w[i + 1] < w[3] && w[i + 2] < w[3]) own[w[i + 2]] = own[w[i + 1]];   // OpFunctionParameter: a pointer to the caller's own variable (Resident Evil 4's shuffle helpers)
+        else if (op == 59 && len >= 4 && w[i + 2] < w[3]) own[w[i + 2]] = w[i + 3] == ScOutput || w[i + 3] == ScPrivate || w[i + 3] == ScFunction;   // OpVariable
+        else if ((op == 65 || op == 66) && len >= 4 && w[i + 2] < w[3] && w[i + 3] < w[3]) own[w[i + 2]] = own[w[i + 3]];   // OpAccessChain, OpInBoundsAccessChain
+        else if ((op == 62 && (len < 3 || w[i + 1] >= w[3] || !own[w[i + 1]])) || op == 99 || op == 63 || op == 64   // OpStore, OpImageWrite, OpCopyMemory(Sized)
+                 || (op >= 228 && op <= 235) || op == 242 || op == 6035) cuts = VKA_CUTS_WRITE;   // atomics but the load and those a repeat changes nothing in: minimum, maximum, and, or (236 to 241)
+        i += len;
+    }
+    free(own);
+    return cuts;
+}
+// A pixel shader's sample number is 0 in a pass of one sample, but reading it makes the driver run the shader once a sample, which turns coarse shading off. Each load of the builtin
+// becomes a copy of a constant 0: a malloc'd copy, NULL when the module reads none. In a pass of several samples such a shader then takes sample 0's values (only with DM_VK_VRS on)
+uint32_t *vka_spv_sample_zero(const uint32_t *w, size_t nw, size_t *out_nw) {
+    uint32_t var = 0, ptr = 0, ty = 0, zero; size_t fn = 0; int n = 0; vec_t o = {0}; *out_nw = 0;
+    if (nw < 5 || w[0] != 0x07230203) return NULL;
+    for (size_t i = 5; i < nw; i += w[i] >> 16) {
+        uint32_t op = w[i] & 0xffff, len = w[i] >> 16; if (!len || i + len > nw) return NULL;
+        if (op == OpDecorate && len == 4 && w[i + 2] == DecBuiltIn && w[i + 3] == 18) var = w[i + 1];
+        if (op == 59 && var && w[i + 2] == var) ptr = w[i + 1];
+        if (op == OpFunction && !fn) fn = i;
+        if (op == OpLoad && var && w[i + 3] == var) { n++; ty = w[i + 1]; }
+    }
+    if (!n || !ptr || !fn || !put_n(&o, w, 5)) { free(o.w); return NULL; }
+    zero = o.w[3]++; int ok = 1;
+    for (size_t i = 5; ok && i < nw; i += w[i] >> 16) {
+        uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
+        if (i == fn) ok = put_n(&o, (uint32_t[]){4 << 16 | OpConstant, ty, zero, 0}, 4);
+        if (((op == OpName || op == OpDecorate) && w[i + 1] == var) || (op == 59 && w[i + 2] == var)) continue;   // the builtin itself goes: a driver may look at the declaration alone
+        if (op == OpEntryPoint) {
+            size_t at = o.n, k = 3; while (k < len && (w[i + k] & 0xff) && (w[i + k] >> 8 & 0xff) && (w[i + k] >> 16 & 0xff) && w[i + k] >> 24) k++;   // the name ends in the word with a zero byte
+            ok = ok && put_n(&o, w + i, k + 1); for (k++; ok && k < len; k++) if (w[i + k] != var) ok = put_n(&o, &w[i + k], 1);
+            if (ok) o.w[at] = (uint32_t)(o.n - at) << 16 | OpEntryPoint;
+        } else ok = ok && (op == OpLoad && w[i + 3] == var ? put_n(&o, (uint32_t[]){4 << 16 | 83, ty, w[i + 2], zero}, 4) : put_n(&o, w + i, len));   // OpCopyObject
+    }
+    if (!ok) { free(o.w); return NULL; }
+    *out_nw = o.n; return o.w;
+}

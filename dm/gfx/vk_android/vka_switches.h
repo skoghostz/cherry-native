@@ -158,6 +158,7 @@
     X(DM_VK_EVENT_LOG,           VKS_AT_USE, restart, sync, "", 0, "=<n>: logs the first n parks, gates and releases at GPU waits: the queue, the submission, the wait and the...") \
     X(DM_VK_EVENT_PARK_MS,       VKS_AT_USE, restart, sync, "", 0, "=<ms>: how long a queue parked at a GPU wait waits for its producer before it is released with a [RED] line...") \
     X(DM_VK_EVENT_WAIT,          VKS_AT_USE, restart, sync, "", 0, "0: every GPU event and sync wait passes at once, as before 2026-11-09: submissions run in the order the game...") \
+    X(DM_VK_FAIR,                1, restart, shader, "", 0, "0: compute shaders that wait on other workgroups do not ask Turnip for fair scheduling") \
     X(DM_VK_FD_ALIAS,            VKS_AT_USE, restart, mem, "", 0, "0: on a driver without working placed maps, the readiness check and the replay's device do not try guest...") \
     X(DM_VK_FG,                  VKS_AT_USE, env, host, "", 0, "(read outside vk_android) not read as a switch: a prefix in the Vulkan replayer's list of the live run's settings it does not take from...") \
     X(DM_VK_FG_OWNFMT,           1, live, present, "", 0, "0: makes frame generation blit a window texture that shares its image with another format in the image's...") \
@@ -220,6 +221,9 @@
     X(DM_VK_POOL_CLEAR_NULL,     1, restart, pool, "", 0, "0: a pool slot whose texture lost its image keeps its last descriptor (Turnip with nullDescriptor only; others...") \
     X(DM_VK_PRUNE_ORDERED,       1, restart, tex, "", 0, "0: images are evicted in the middle of a submission, as before (with DM_VK_POOL_CLEAR_NULL on only)...") \
     X(DM_VK_UBO_ROW_MASK,        V.driver_id == VK_DRIVER_ID_QUALCOMM_PROPRIETARY, restart, shader, "", 0, "0 / 1: dynamic row indices into a uniform block power-of-two array ANDed with its length - 1 (vka_spv_ubo_row_mask; Qualcomm compiler misreads some; 350, from PR #968)") \
+    X(DM_VK_FS_WARP,             1, restart, shader, "", 0, "0: pixel shaders keep the warp shuffles and elections as built (vka_spv_fs_warp: slow on Mesa's Turnip)") \
+    X(DM_VK_GMEM_GROUP,          1, restart, shader, "", 0, "0: each raw global memory read keeps its own pool table lookup; 2: grouped on every driver, not only Turnip (vka_spv_gmem_group)") \
+    X(DM_VK_GMEM_SHORT,          1, restart, shader, "", 0, "0: a raw pointer's memory pool is searched in the whole table; 2: the short search on every GPU, not only Adreno") \
     X(DM_VK_KILL_DEMOTE,         1, restart, shader, "", 0, "0: a pixel shader keeps its early discards ahead of implicit derivatives as OpKill (vka_spv_kill_demote; needs shaderDemoteToHelperInvocation; 350, from PR #965)") \
     X(DM_VK_CS_PAD_WAVE,         V.driver_id == VK_DRIVER_ID_QUALCOMM_PROPRIETARY, restart, shader, "", 0, "0 / 1: subgroup compute workgroups smaller than a wave padded along Z with planes that return before the body (vka_spv_cs_pad_wave; Qualcomm loses rows otherwise; 350, from PR #967)") \
     X(DM_VK_HOSTMEM_ARENA,       V.driver_id == VK_DRIVER_ID_QUALCOMM_PROPRIETARY, restart, memory, "", 0, "0 / 1: the driver's host blocks of 64 KiB to 1 MiB come from one reserved range, one memory map (Qualcomm's map-limit crash; 350, BananaNative)") \
@@ -241,7 +245,7 @@
     X(DM_VK_GUEST_RESOLVE,         VKS_AT_USE, restart, dev, "", 0, "1: a Vulkan game's multisampled attachments are resolved again after the pass; unset: the profile's guest_vk resolve_again") \
     X(DM_VK_GUEST_SPLIT,           1, live, dev, "", 0, "0: a Vulkan game's transfer commands inside a render pass stay there") \
     X(DM_VK_GW_HOSTWRITE,        0, live, tex, "", 1, "=<mode>: what a CPU write into a GPU-written image does (experiment)") \
-    X(DM_VK_GW_HOSTWRITE_LOG,    64, live, tex, "", 1, "=<n> (default 64): with DM_VK_GW_HOSTWRITE, the most lines") \
+    X(DM_VK_GW_HOSTWRITE_LOG,    0, live, tex, "", 1, "=<n> (default 0): with DM_VK_GW_HOSTWRITE, the most lines") \
     X(DM_VK_GW_SORT_KEEP,        1, live, tex, "", 0, "0: the live images are sorted by storage address again at every submission start with a done GPU write into...") \
     X(DM_VK_HALF_BCAST,          V.driver_id == VK_DRIVER_ID_MESA_TURNIP, restart, shader, "", 0, "0 / 1 / =<stage mask>: half-subgroup shuffles as two broadcasts and a select in task and mesh shaders (1)...") \
     X(DM_VK_HANG_EXIT,           1, live, sync, "", 0, "0: after a GPU hang the game runs on without the GPU instead of the host exiting") \
@@ -435,6 +439,7 @@
     X(DM_VK_PREPARE_STALL_S,     180, live, pso, "", 0, "=<s>: the boot hold (DM_VK_PREPARE) ends when nothing was checked for that long, as when a compile never returns; 0: it...") \
     X(DM_VK_PREPARE_SLOTS,       VKS_AT_USE, live, pso, "", 0, "=<n>: background compiles at once during the boot hold (DM_VK_PREPARE), when more than DM_VK_PSO_SLOTS's own;...") \
     X(DM_VK_PRESENT_GATE_WAIT,   VKS_AT_USE, live, present, "", 0, "=<ms> (30 on Turnip, 150 there with DM_VK_RC_GPU=1, else 0): the longest a present waits until no gate is pending, so its copy is not held back in the driver's...") \
+    X(DM_VK_PRESENT_HANDOFF,     1, live, present, "", 0, "0: the queue lock is held through all of vkQueuePresentKHR, also while Android waits there for the GPU (as before)") \
     X(DM_VK_PRESENT_NEAREST,     0, live, present, "", 0, "1: the picture is scaled to the window with nearest neighbor instead of smooth filtering; the launcher's...") \
     X(DM_VK_PRESENT_OWNFMT,      1, live, present, "", 0, "0: makes the present read a window texture that shares its image with another format in the image's format...") \
     X(DM_VK_GATE_SYNC_OPENS,     0, live, sync, "", 0, "1: the game's own SyncWait on a gated submission opens that gate after DM_VK_GATE_CPU_MS, as before 2026-12-06 (Ocarina of Time's blinking vegetation)") \
@@ -516,6 +521,8 @@
     X(DM_VK_SCRATCH_SMALL,       1, live, mem, "", 0, "1: with RAM saver Strong start a submission or upload batch with 4 MiB of staging if its first request is at most 1 MiB; 0: keep the 16 MiB size") \
     X(DM_VK_SET_NULLS,           0, restart, draw, "", 0, "1: writes null descriptors into descriptor sets written with vkUpdateDescriptorSets as before; by default an...") \
     X(DM_VK_SHADER_STATS,        0, live, shader, "1", 0, "1: counts draws and vertices per vertex / pixel / geometry shader set and logs the top 14 every 2 s as shader...") \
+    X(DM_VK_SHADING_RATE,        VKS_AT_USE, restart, draw, "", 0, "0 / 1: whether a Switch 2 game's coarse shading (one pixel shader run per 2x1 to 4x4 pixels) is drawn that...") \
+    X(DM_VK_VRS,                 0, live, draw, "", 0, "1: depth tested surfaces run the pixel shader once for 2x1 pixels, 2: for 2x2 (the launcher's VRS); edges, depth and shaders that discard keep every pixel") \
     X(DM_VK_SHARED_SPILL_MB,     16, live, draw, "", 0, "=<MiB>: the shared memory spill buffer of compute programs over the device's shared memory (vka_draw.c...") \
     X(DM_VK_SHLIB,               VKS_AT_USE, restart, shader, "", 0, "=<file>: the Vulkan shader library to load; default <module dir>/shaders/<Vulkan chain dir>/<library file>;...") \
     X(DM_VK_SHLIB_ALL,           VKS_AT_USE, env, host, "", 0, "(read outside vk_android) set: t_android_shlib checks every entry of the real library (DM_VK_SHLIB) instead of a sample (every 97th...") \

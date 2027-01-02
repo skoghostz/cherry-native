@@ -56,7 +56,7 @@ public final class Evolved272Test {
             check(e.contains("DM_VK_NDSR=" + GameDisplay.NDSR[u]) && e.contains("DM_VK_FSR=0") && !e.contains("DM_VK_FSR=1"), "one upscaler, never a second FSR");
             check(p.overlay != null && p.overlay.equals(GameDisplay.overlayName(f) + (m.name.equals("dock") ? "_dock" : "")), "palette overlay " + f);   // (273: Dock has its own)
             check(e.contains("DM_RES_SCALE=" + f) == (GameDisplay.factorValue(f) > 1.0), "DM_RES_SCALE only above 1.0x on a palette game: " + f);
-            check(e.contains("DM_VK_OOT_HOTPASS_VRS=" + v) == (v > 0) && !e.contains("DM_VK_VRS=1"), "VRS on the erick path");
+            check(e.contains("DM_VK_VRS=" + v) == (v > 0) && !e.toString().contains("HOTPASS"), "355: VRS is the engine's DM_VK_VRS");
             check(p.note.contains("DM_OPMODE=" + m.op) && p.note.contains("DM_VK_NDSR=" + GameDisplay.NDSR[u]), "log note");
         }
         check(combos == 2 * GameDisplay.FACTORS.length * GameDisplay.UPSCALERS.length * 3, "combinations");   // (280: 7 factors with 0.67x)
@@ -66,8 +66,8 @@ public final class Evolved272Test {
         check(p.env.contains("DM_OPMODE=1") && p.note.contains("scene 1920x1080") && p.env.contains("DM_VK_NDSR=4"), "dock 1.0x SGSR1");
         p = GameDisplay.plan(hh, "2", "native", 2, "khr607", true, false);
         check(!p.env.contains("DM_RES_SCALE=2") && p.overlay.equals("fixed_100"), "above 1.0x refused: 1.0x");
-        check(p.env.contains("DM_VK_VRS=1") && p.env.contains("DM_VK_VRS_RATE=2") && p.env.contains("DM_VK_VRS_PATH=khr607"), "VRS 2x2 on the #607 path");
-        check(GameDisplay.plan(hh, "0.5", "fsr1", 1, "khr607", true, true).env.contains("DM_VK_VRS_RATE=21"), "VRS 2x1 on the #607 path");
+        check(p.env.contains("DM_VK_VRS=2"), "VRS 2x2");
+        check(GameDisplay.plan(hh, "0.5", "fsr1", 1, "khr607", true, true).env.contains("DM_VK_VRS=1"), "VRS 2x1");
         p = GameDisplay.plan(hh, "0.5", "bilinear", 0, "erick", false, true);
         check(p.overlay == null && !p.env.contains("DM_RES_SCALE=0.5") && p.env.contains("DM_VK_NDSR=1"), "326: a game without a palette: no host scale below 1x");
         check(!GameDisplay.plan(hh, "1", "fsr1", 0, "erick", false, true).env.toString().contains("DM_RES_SCALE"), "1.0x without a palette: no scale line");
